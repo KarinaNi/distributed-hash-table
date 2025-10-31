@@ -14,25 +14,23 @@ import threading
 
 BUF_SIZE = 65536
 
-# globals (bad practice but idrc)
 id_to_conn_map:dict = {}
 my_rpc_addr=[None, None]
-m=0
 
-def get_m_bit_sock_addr_hash(ip:str, port:int):
-  return get_m_bit_hash(f"{ip}:{port}")
+def get_m_bit_sock_addr_hash(ip:str, port:int, m:int):
+  return get_m_bit_hash(f"{ip}:{port}", m)
 
-def get_m_bit_hash(s:str):
+def get_m_bit_hash(s:str, m:int):
   sha1_hash = sha1(b'0', usedforsecurity=False)
   sha1_hash.update(s.encode('UTF-8'))
   sha1_out = str(int(sha1_hash.hexdigest(), 16))  # digest to hex str, convert to dec int, convert back to str
 
   return sha1_out[:m]
 
-def add_new_conn(conn, addr, sel) -> None:
+def add_new_conn(conn, addr, sel, m:int) -> None:
   conn.setblocking(False)
 
-  new_id = get_m_bit_sock_addr_hash(addr[0], addr[1])  # addr is pair with ip address as first element, port as second element
+  new_id = get_m_bit_sock_addr_hash(addr[0], addr[1], m)  # addr is pair with ip address as first element, port as second element
   data = types.SimpleNamespace(addr=addr, chord_id=new_id)
   
   if (new_id in id_to_conn_map):  # ID should not already be in map
@@ -66,7 +64,7 @@ def handle_connect(server_ip:str, server_port:int, sel, m:int) -> None:
   sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
   sock.settimeout(5)
   addr = (server_ip,server_port)
-  new_id = get_m_bit_sock_addr_hash(server_ip, server_port)
+  new_id = get_m_bit_sock_addr_hash(server_ip, server_port, m)
 
   if (new_id not in id_to_conn_map):
     print(f"Attempting connect to {addr}...")
@@ -74,7 +72,7 @@ def handle_connect(server_ip:str, server_port:int, sel, m:int) -> None:
       print(f"Connection failed.")
       return
     else:
-      add_new_conn(sock, addr, sel)
+      add_new_conn(sock, addr, sel, m)
       advertise_rpc(sock)
 
 
@@ -82,7 +80,7 @@ def handle_accept(sock, sel, m:int) -> None:
   conn, addr = sock.accept()
   print(f"Accepted connection from {addr}")
   conn.settimeout(5)
-  add_new_conn(conn, addr, sel)
+  add_new_conn(conn, addr, sel, m)
   advertise_rpc(conn)
 
 
@@ -101,8 +99,6 @@ def handle_close(chord_id:str, sel) -> None:
     print(f"Removing ID = {chord_id} from network")
     sock = id_to_conn_map[chord_id][0]
     rpc = id_to_conn_map[chord_id][1]
-    if (rpc):
-      rpc.close()
     sel.unregister(sock)
     sock.close() 
     del id_to_conn_map[chord_id]
@@ -244,10 +240,9 @@ def main() -> int:
   my_rpc_addr[0]=args.ip
   my_rpc_addr[1]=args.port+1000
   print(f"RPC ARGS: {my_rpc_addr}")
-  m=args.m
   # ---------------- #
 
-  sha1_out = get_m_bit_sock_addr_hash(args.ip, args.port)
+  sha1_out = get_m_bit_sock_addr_hash(args.ip, args.port, args.m)
   print(f"Hash output (trunc to {args.m} bits): {sha1_out}")
 
   sel = selectors.DefaultSelector()
