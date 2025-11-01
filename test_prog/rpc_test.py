@@ -11,14 +11,13 @@ from xmlrpc.server import SimpleXMLRPCServer as rpc_serv
 from xmlrpc.server import SimpleXMLRPCRequestHandler as rpc_rqh
 import xmlrpc.client as rpc_cli
 import threading
+import requests
 
 BUF_SIZE = 65536
 
-id_to_conn_map:dict = {}
+# id_to_conn_map:dict = {}
 my_rpc_addr=[None, None]
-
-def get_m_bit_sock_addr_hash(ip:str, port:int, m:int):
-  return get_m_bit_hash(f"{ip}:{port}", m)
+rpc_map:dict = {}
 
 def get_m_bit_hash(s:str, m:int):
   sha1_hash = sha1(b'0', usedforsecurity=False)
@@ -27,66 +26,54 @@ def get_m_bit_hash(s:str, m:int):
 
   return sha1_out[:m]
 
-def add_new_conn(conn, addr, sel, m:int) -> None:
-  conn.setblocking(False)
-
-  new_id = get_m_bit_sock_addr_hash(addr[0], addr[1], m)  # addr is pair with ip address as first element, port as second element
-  data = types.SimpleNamespace(addr=addr, chord_id=new_id)
-  
-  if (new_id in id_to_conn_map):  # ID should not already be in map
-    print(f"WARN: ID {new_id} was already in id_to_sock_map, with socket = {id_to_conn_map[new_id][0]}?")
-  else:
-    print(f"Adding ID = {new_id} into network")
-    sel.register(conn, selectors.EVENT_READ, data=data)  # listen for read and write events, make the data above accessible on such events
-    id_to_conn_map[new_id] = [conn, None]  # socket, RPC
+def get_m_bit_sock_addr_hash(ip:str, port:int, m:int) -> int:
+  return int(get_m_bit_hash(f"{ip}:{port}", m))
 
 
-def advertise_rpc(sock) -> None:
-  print(f"Advertising RPC = {my_rpc_addr}")
-  adv_rpc = f"RPC_ADDR={my_rpc_addr[0]}:{my_rpc_addr[1]}"
-  sock.send(adv_rpc.encode('UTF-8'))
-
-def add_rpc(addr, chord_id) -> None:
-  a = addr.split(":")
-  assert(len(a) == 2)
-  ip = a[0]
-  port = a[1]
-
-  if (chord_id in id_to_conn_map and not id_to_conn_map[chord_id][1]):
-    new_proxy = rpc_cli.ServerProxy(f"http://{ip}:{port}")
-    print(f"New proxy = {new_proxy}")
-    id_to_conn_map[chord_id][1] = new_proxy
-  else:
-    print(f"Couldn't find ID to add RPC, or RPC is already added for this ID...")
+def is_valid_uri(uri:str) -> bool:
+  print(f"Checking URI {uri}...")
+  try:
+    requests.head(uri)  # this will return an error because HEAD is not a supported method, but that's OK!
+    return True#(get.status_code == 200)
+  except requests.exceptions.RequestException as e:
+    print(f"{uri} was not reachable...")
+    return False
 
 
-def handle_connect(server_ip:str, server_port:int, sel, m:int) -> None:
-  sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-  sock.settimeout(5)
-  addr = (server_ip,server_port)
-  new_id = get_m_bit_sock_addr_hash(server_ip, server_port, m)
+def add_rpc_entry(ip, port, m) -> int:
+  global rpc_map
 
-  if (new_id not in id_to_conn_map):
-    print(f"Attempting connect to {addr}...")
-    if (sock.connect_ex(addr)):
-      print(f"Connection failed.")
-      return
+  new_id = get_m_bit_sock_addr_hash(ip, port, m)
+
+  if (new_id not in rpc_map):
+    uri = f"http://{ip}:{port}"
+    
+    if (is_valid_uri(uri)):
+      new_proxy = rpc_cli.ServerProxy(uri, verbose=True)
+      print(f"New proxy for URI = '{uri}' with ID = [{new_id}]")
+      rpc_map[int(new_id)] = [new_proxy, (ip, port)]  # add proxy and address+port pair to map
+      return int(new_id)
+      
     else:
-      add_new_conn(sock, addr, sel, m)
-      advertise_rpc(sock)
+      print(f"URI '{uri}' is not valid...")
+      return -1
+  else:
+    print(f"Tried to add RPC entry, but ID {new_id} already exists!")
+    return int(new_id)
 
 
-def handle_accept(sock, sel, m:int) -> None:
-  conn, addr = sock.accept()
-  print(f"Accepted connection from {addr}")
-  conn.settimeout(5)
-  add_new_conn(conn, addr, sel, m)
-  advertise_rpc(conn)
+def handle_join(rpc_serv_ip:str, rpc_serv_port:int, m) -> None:
+  new_id = add_rpc_entry(rpc_serv_ip, rpc_serv_port, m)
+  if (new_id >= 0):
+    print(f"Transferring my own RPC address = '{my_rpc_addr}'")
+    global rpc_map
+    rpc_map[new_id][0].add_rpc_tgt(my_rpc_addr[0], my_rpc_addr[1])
+  else:
+    print(f"Join failed...")
 
-
-def handle_rpc_call(chord_id:str, n1, n2) -> None:
-  if (chord_id in id_to_conn_map):
-    rpc = id_to_conn_map[chord_id][1]
+def handle_rpc_call(chord_id:int, n1, n2) -> None:
+  if (chord_id in rpc_map):
+    rpc = rpc_map[chord_id][0]
     if (rpc):
       res = rpc.add(n1,n2)
       print(f"RPC ADD = {res}")
@@ -95,39 +82,9 @@ def handle_rpc_call(chord_id:str, n1, n2) -> None:
 
 
 def handle_close(chord_id:str, sel) -> None:
-  if (chord_id in id_to_conn_map):
+  if (chord_id in rpc_map):
     print(f"Removing ID = {chord_id} from network")
-    sock = id_to_conn_map[chord_id][0]
-    rpc = id_to_conn_map[chord_id][1]
-    sel.unregister(sock)
-    sock.close() 
-    del id_to_conn_map[chord_id]
-
-
-def handle_event(key, mask, sel) -> None:
-  sock = key.fileobj
-  data = key.data
-
-  if mask & selectors.EVENT_READ:  # event: buffer is full(er), handle new data
-    try:
-      recv_data = sock.recv(BUF_SIZE)
-    except ConnectionResetError:
-      recv_data = ""
-    if recv_data:
-      print(f"RX'ed data = {recv_data}")
-      a = recv_data.decode('UTF-8').split('=')
-      if (a[0]=="RPC_ADDR"):
-        add_rpc(a[1], data.chord_id)
-    else:
-      print(f"Connection with {data.addr} closed.")
-      handle_close(data.chord_id, sel)
-
-  #if mask & selectors.EVENT_WRITE:  # event: buffer is empty(er), fill with new data
-    #print(f"write callback")
-    # if data.out_bytes:
-    #   print(f"Echoing data = '{data.out_bytes}' to {data.addr}")
-    #   sent = sock.send(data.out_bytes)
-    #   data.out_bytes = data.out_bytes[sent:]  # remove no. of sent bytes from the buffer
+    del rpc_map[chord_id]
 
 # collect input from stdin and process once newline is encountered
 def handle_stdin(key, mask, sel, m) -> None:
@@ -137,39 +94,27 @@ def handle_stdin(key, mask, sel, m) -> None:
     cmd = s.split(' ')
     action = cmd[0].lower()
 
-    if (action == "send"):
-      if len(cmd) < 3:
-        return "malformed command: expected 'send [ID] [MSG]'"
-      chord_id = cmd[1]
-      tx_msg = ' '.join(cmd[2:])
-
-      print(f"TX message = {tx_msg}")
-
-      if chord_id not in id_to_conn_map:
-        return "Requested ID not in network"
-      id_to_conn_map[chord_id][0].send(tx_msg.encode('UTF-8'))
-      return ""
-    elif (action == "close"):
+    if (action == "close"):
       if len(cmd) != 2:
         return "malformed command: expected 'close [ID]'"
       handle_close(cmd[1], sel)
       return ""
-    elif (action == "conn"):
-      if len(cmd) != 3:
-        return "malformed command: expected 'conn [IP] [PORT]'"
-      handle_connect(cmd[1], int(cmd[2]), sel, m)
+    elif (action == "join"):
+      if len(cmd) != 2:
+        return "malformed command: expected 'join [PORT]'"
+      handle_join("127.0.0.1", int(cmd[1]), m)
       return ""
     elif (action == "add"):
       if len(cmd) != 4:
         return "malformed command: expected 'add [ID] [N1] [N2]'"
-      handle_rpc_call(cmd[1], int(cmd[2]), int(cmd[3]))
+      handle_rpc_call(int(cmd[1]), int(cmd[2]), int(cmd[3]))
       return ""
     else: return f"didn't recognize action {cmd[0]}"
 
   if (mask & selectors.EVENT_READ):
     c = key.fileobj.read(1)
     if (c == '\n'):
-      print(f"Got {key.data.msg}")
+      print(f"Got input = {key.data.msg}")
       res = parse_stdin_cmd(key.data.msg)
       if res: print(f"ERROR: {res}")
       key.data.msg = ""
@@ -181,8 +126,8 @@ def handle_stdin(key, mask, sel, m) -> None:
 class RequestHandler(rpc_rqh):
     rpc_paths = ('/RPC2',)
 
-def serve_rpc_stuff(ip, port, server) -> None:
-  print(f"Starting RPC server at {ip}:{port+1000}....")
+def serve_rpc_stuff(ip, port, server, m) -> None:
+  print(f"Starting RPC server at {ip}:{port}....")
   # Create server
   server.register_introspection_functions()
 
@@ -191,6 +136,12 @@ def serve_rpc_stuff(ip, port, server) -> None:
       print(f"Add request!!")
       return x + y
   server.register_function(adder_function, 'add')
+
+  def add_rpc_tgt(ip, port):
+    print(f"Got remote request to add RPC entry {ip}:{port} to my finger table")
+    add_rpc_entry(ip, port, m)
+
+  server.register_function(add_rpc_tgt, 'add_rpc_tgt')
 
   # Register an instance; all the methods of the instance are
   # published as XML-RPC methods (in this case, just 'mul').
@@ -204,22 +155,8 @@ def serve_rpc_stuff(ip, port, server) -> None:
   server.serve_forever()
 
 
-###
-# this is a test program which allows very simple socket communication between nodes
-# using hashed IP/port pairs. uses command line inputs as actions. IP address 127.0.0.1 is recommended.
-# actions are conn, send, and close. open up two sessions and try the following:
-#
-# Session 1 (127.0.0.1:8080)                    Session 2 (127.0.0.1:8081)
-#                                               conn 127.0.0.1 8080
-# TERM:Adding ID = 56 into network              TERM:Adding ID = 10 into network
-# send 56 good morning from node 10!
-#                                               TERM:RX'ed data: b'good morning from node 10!'
-#                                               close 10
-# TERM:Removing ID = 56 from network            TERM:Removing ID = 10 from network
-###
-def main() -> int:
-  print(f"Hi!")
 
+def main() -> int:
   # settings to collect input from stdin with cbreak mode #
   stdin = sys.stdin.fileno()
   tty.setcbreak(stdin)
@@ -237,8 +174,9 @@ def main() -> int:
 
   args = parser.parse_args()
   print(f"ARGS:\n{args}\n")
+  global my_rpc_addr
   my_rpc_addr[0]=args.ip
-  my_rpc_addr[1]=args.port+1000
+  my_rpc_addr[1]=args.port
   print(f"RPC ARGS: {my_rpc_addr}")
   # ---------------- #
 
@@ -247,18 +185,18 @@ def main() -> int:
 
   sel = selectors.DefaultSelector()
  
-  # create listening socket #
-  sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-  sock.bind((args.ip, args.port))
-  sock.setblocking(False)
-  sock.listen()
-  sel.register(sock, selectors.EVENT_READ, data=None)  # listen for read events only on this socket using select()
-  # ---------------------- #
+  # # create listening socket #
+  # sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+  # sock.bind((args.ip, args.port))
+  # sock.setblocking(False)
+  # sock.listen()
+  # sel.register(sock, selectors.EVENT_READ, data=None)  # listen for read events only on this socket using select()
+  # # ---------------------- #
   
   sel.register(fileobj=sys.stdin, events=selectors.EVENT_READ, data=types.SimpleNamespace(msg=""))
   
-  server = rpc_serv((args.ip, args.port+1000), requestHandler=RequestHandler)
-  rpc_thread = threading.Thread(target=serve_rpc_stuff, args=[args.ip, args.port, server])
+  server = rpc_serv((args.ip, args.port), requestHandler=RequestHandler, bind_and_activate=True, allow_none=True)
+  rpc_thread = threading.Thread(target=serve_rpc_stuff, args=[args.ip, args.port, server, args.m])
   rpc_thread.start()
 
   try: 
@@ -266,12 +204,12 @@ def main() -> int:
       events  = sel.select(timeout=None)
 
       for key, mask in events:
-        if key.fileobj == sock:  # if the key.data is none, we just registered it, so we still need to accept it
-          handle_accept(key.fileobj, sel, args.m)  # fileobj is the socket
-        elif key.fileobj == sys.stdin:
+        # if key.fileobj == sock:  # if the key.data is none, we just registered it, so we still need to accept it
+        #   handle_accept(key.fileobj, sel, args.m)  # fileobj is the socket
+        if key.fileobj == sys.stdin:
           handle_stdin(key, mask, sel, args.m)
-        else:
-          handle_event(key, mask, sel)  # mask indicates the event(s) that were raised
+        # else:
+        #   handle_event(key, mask, sel)  # mask indicates the event(s) that were raised
 
   except KeyboardInterrupt:
     print(f"Keyboard interrupt...")
