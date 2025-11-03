@@ -1,155 +1,229 @@
-import hashing
-from xmlrpc.server import SimpleXMLRPCServer as rpc_serv
 import threading
+from xmlrpc.server import SimpleXMLRPCServer as RPCServer
+from xmlrpc.client import ServerProxy
+from typing import Optional
+import hashing
 import chord_rpc
-from typing import Optional as optional
+from ids import in_open, in_open_closed
 
 
-
-class ChordNode_Entry:
-    def __init__(self, ip:str="127.0.0.1", port:int=8080, proxy=None):
+class ChordNodeEntry:
+    def __init__(self, ip: str, port: int, proxy: Optional[ServerProxy] = None):
         self.ip = ip
         self.port = port
         self.proxy = proxy
 
-class ChordNode:
-    id_to_chordnode_map:dict = {}  # ID to node info
-    finger_table:dict = {}         # index to ID
-    addr:ChordNode_Entry
-    node_id:int = -1
 
-    def __init__(self, ip:str, port:int, m:int, verbose:int=0):
-        self.addr = ChordNode_Entry(ip, port)
+
+class ChordNode:
+    """Implements the logic for a single Chord peer."""
+
+class ChordNode:
+    def __init__(self, ip: str, port: int, m: int = 8, verbose: int = 0):
+        self.addr = ChordNodeEntry(ip, port)
         self.m = m
         self.verbose = verbose
-        self.chord_id = hashing.get_node_id(ip, port, m)
+        self.node_id = hashing.get_node_id(ip, port, m)
 
-        self.server = rpc_serv((ip, port), requestHandler=chord_rpc.RequestHandler, bind_and_activate=True, allow_none=True)
-        self.rpc_thread = threading.Thread(target=self.serve_rpc_stuff)
+        # per-node state FIRST
+        self.id_to_chordnode_map: dict[int, ChordNodeEntry] = {}
+        self.finger_table: dict[int, int] = {i: -1 for i in range(m + 1)}
+
+        # start server
+        self.server = RPCServer((ip, port), allow_none=True)
+        # optional but nice: self.server.register_introspection_functions()
+        self.server.register_instance(self)
+        self.rpc_thread = threading.Thread(target=self._serve_rpc, daemon=True)
         self.rpc_thread.start()
-        self.log(f"Created new node with ID = {self.node_id}, and started server on {ip}:{port}", 0)
+
+        # now that server is listening, make loopback proxy WITH RETRY
+        self.addr.proxy, _ = chord_rpc.get_uri_proxy(self.addr.ip, self.addr.port)
+        if self.addr.proxy is not None:
+            self.id_to_chordnode_map[self.node_id] = self.addr
+        else:
+            self.log("WARNING: failed to create self-proxy; local RPC short-circuit will be used", 0)
+
+        self.log(f"Created node {self.node_id} at {ip}:{port}", 0)
+
+
+    # Utilities
+
+
+    def log(self, msg: str, level: int = 0):
+        if self.verbose >= level:
+            print(f"[Node {self.node_id}] {msg}")
 
     def close(self):
-        self.log(f"Closing...", 0)
-        self.server.shutdown()
-        self.rpc_thread.join()
+        self.log("Shutting down RPC server", 0)
+        try:
+            self.server.shutdown()
+        finally:
+            self.rpc_thread.join()
 
-    def log(self, s:str, v:int):
-        if self.verbose >= v: print(f"[Node {self.node_id}] {s}")
+    def _serve_rpc(self):
+        self.log("RPC server running", 1)
+        self.server.serve_forever()
 
-    def successor(self):
+    # Successor / Predecessor helpers
+
+    def successor(self) -> int:
         return self.finger_table[1]
-    def set_successor(self, node_id:int):
+
+    def set_successor(self, node_id: int):
         self.finger_table[1] = node_id
-    def predecessor(self):
+
+    def predecessor(self) -> int:
         return self.finger_table[0]
-    def set_predecessor(self, node_id:int):
+
+    def set_predecessor(self, node_id: int):
         self.finger_table[0] = node_id
-    def get_predecessor_node(self):
-        return self.id_to_chordnode_map[self.predecessor()]
-    def get_successor_node(self):
-        return self.id_to_chordnode_map[self.successor()]
-    def rm(self, node_id):
-        del self.id_to_chordnode_map[node_id]
-        for k, v in self.finger_table.items():
-            if (v == node_id):
-                self.finger_table[k] = -1  # invalidate entry
 
-    # add node to map and init proxy, and return corresponding ID
-    def add_node_to_map(self, node:ChordNode_Entry) -> int:
+    def get_successor_node(self) -> Optional[ChordNodeEntry]:
+        sid = self.successor()
+        return None if sid == -1 else self.id_to_chordnode_map[sid]
+
+    def get_predecessor_node(self) -> Optional[ChordNodeEntry]:
+        pid = self.predecessor()
+        return None if pid == -1 else self.id_to_chordnode_map[pid]
+
+    # Membership map management
+
+    def add_node_to_map(self, node: ChordNodeEntry) -> int:
         node_id = hashing.get_node_id(node.ip, node.port, self.m)
-
-        if (node_id not in self.id_to_chordnode_map):
-            self.log(f"Attempting to add ID {node_id} to map with address = {node.ip, node.port}", 1)
-            proxy, uri = chord_rpc.get_uri_proxy(node.ip, node.port)            
-
-            if (proxy):
-                self.log(f"Successfully added proxy with URI = {uri}", 0)
-                self.id_to_chordnode_map[node_id] = ChordNode_Entry(node.ip, node.port, proxy)
+        if node_id not in self.id_to_chordnode_map:
+            proxy, uri = chord_rpc.get_uri_proxy(node.ip, node.port)
+            if proxy:
+                node.proxy = proxy
+                self.id_to_chordnode_map[node_id] = node
+                self.log(f"Added node {node_id} ({node.ip}:{node.port})", 1)
                 return node_id
-            else:
-                self.log("Failed to add proxy with URI = {uri}", 0)
-        else:
-            self.log(f"Tried to add_node_to_map, but already had ID {node_id} in the map...", 1)
-        return -1
+            self.log(f"Failed to create proxy for {node.ip}:{node.port}", 0)
+            return -1
+        return node_id
 
+    def rm(self, node_id: int):
+        if node_id in self.id_to_chordnode_map:
+            del self.id_to_chordnode_map[node_id]
+        for k, v in self.finger_table.items():
+            if v == node_id:
+                self.finger_table[k] = -1
 
-    def join(self, referral_node:ChordNode_Entry):
-        self.set_predecessor(-1)
-        node_id = self.add_node_to_map(referral_node)
+    # Ring operations
 
-        if (node_id < 0):
-            self.log(f"Couldn't join: failed to add referral node to the RPC map...", 0)
-            return
-        
-        self.log(f"Successfully added referral node {node_id} to the RPC map...", 1)
-        succ_node = self.id_to_chordnode_map[node_id].proxy.get_successor_node(self.node_id)
-        succ_node_id = self.add_node_to_map(succ_node)
-        self.set_successor(succ_node_id)
-        self.log(f"Got successor = {self.successor()}", 1)
-    
-    # create new ring
     def create(self):
+        """Start a new Chord ring."""
         self.set_predecessor(-1)
         self.set_successor(self.node_id)
-    
-    # verify n's immediate successor
+        self.id_to_chordnode_map[self.node_id] = self.addr
+        self.log("Created new ring", 0)
+
+    def join(self, referral: ChordNodeEntry):
+        """Join an existing ring via referral node."""
+        self.set_predecessor(-1)
+        ref_id = self.add_node_to_map(referral)
+        if ref_id < 0:
+            self.log("Join failed: could not add referral node", 0)
+            return
+        succ_dict = referral.proxy.rpc_find_successor(self.node_id)
+        succ_entry = ChordNodeEntry(
+            succ_dict["ip"], succ_dict["port"], ServerProxy(f"http://{succ_dict['ip']}:{succ_dict['port']}", allow_none=True)
+        )
+        succ_id = self.add_node_to_map(succ_entry)
+        self.set_successor(succ_id)
+        self.id_to_chordnode_map[self.node_id] = self.addr
+        self.log(f"Joined ring. Successor = {succ_id}", 0)
+
     def stabilize(self):
-        assert(self.successor() in self.id_to_chordnode_map)
-        x = self.id_to_chordnode_map[self.successor()].proxy.get_predecessor_node()
-        self.add_node_to_map(x)
+        succ_id = self.successor()
+        if succ_id == -1:
+            self.log("No successor", 0); return
 
-        if (x > self.node_id and x < self.successor()):
-            self.set_successor(x)
+        succ = self.id_to_chordnode_map.get(succ_id)
 
-        self.id_to_chordnode_map[self.successor()].proxy.notify(self.addr)
-        
-    def notify(self, n_prime):
-        node_id = self.add_node_to_map(n_prime)
-        if (self.predecessor() < 0 or (node_id < self.node_id and node_id > self.predecessor())):
-            self.set_predecessor(node_id)
-
-    def fix_fingers(self):
-        return
-    
-    def check_predecessor(self):
-        if (predecessor_has_failed()):
-            self.rm(self.predecessor())  # also resets predecessor to -1
-
-    def closest_preceeding_node_id(self, node_id) -> int:
-        for i in range(self.m, 1, -1):
-            if (self.finger_table[i]  > self.node_id and self.finger_table[i] > node_id):
-                return self.finger_table[i]
-        return self.node_id
-    
-    def find_successor(self, node_id) -> ChordNode_Entry:
-        if (node_id >= self.node_id and node_id < self.successor()):  # differs from paper implementation
-            return self.id_to_chordnode_map[self.successor()]
+        # If successor is self or proxy missing, use local methods
+        if succ_id == self.node_id or succ is None or succ.proxy is None:
+            x = self.rpc_get_predecessor()   # local call
         else:
-            n_prime = self.closest_preceeding_node_id(node_id)
-            if (n_prime == self.node_id): return self.addr  # what to actually do here? 
-            return self.id_to_chordnode_map[n_prime].proxy.find_successor(node_id)
-    
+            x = succ.proxy.rpc_get_predecessor()
 
-    def serve_rpc_stuff(self) -> None:
-        # Create server
-        self.server.register_introspection_functions()
+        if x:
+            x_id = self.add_node_to_map(ChordNodeEntry(x["ip"], x["port"]))
+            if in_open(x_id, self.node_id, self.successor(), self.m):
+                self.set_successor(x_id)
 
-        # Register a function under a different name
-        def adder_function(x, y):
-            print(f"Add request!!")
-            return x + y
-        self.server.register_function(adder_function, 'add')
-        # self.server.register_function(self.notify, 'notify')
+        # notify successor
+        if succ_id == self.node_id or succ is None or succ.proxy is None:
+            self.rpc_notify({"ip": self.addr.ip, "port": self.addr.port, "id": self.node_id})
+        else:
+            succ.proxy.rpc_notify({"ip": self.addr.ip, "port": self.addr.port, "id": self.node_id})
 
 
-        # Register an instance; all the methods of the instance are
-        # published as XML-RPC methods (in this case, just 'mul').
-        class MyFuncs:
-            def mul(self, x, y):
-                return x * y
+    def notify(self, node_dict):
+        node_id = self.add_node_to_map(ChordNodeEntry(node_dict["ip"], node_dict["port"]))
+        pred = self.predecessor()
+        if pred == -1 or in_open(node_id, pred, self.node_id, self.m):
+            self.set_predecessor(node_id)
+            self.log(f"Predecessor set to {node_id}", 1)
 
-        self.server.register_instance(self)
+    def check_predecessor(self):
+        pid = self.predecessor()
+        if pid == -1:
+            return
+        try:
+            self.id_to_chordnode_map[pid].proxy.rpc_ping()
+        except Exception:
+            self.log("Predecessor failed, removing", 0)
+            self.rm(pid)
+            self.set_predecessor(-1)
 
-        # Run the server's main loop
-        self.server.serve_forever()
+
+    # Lookup logic
+
+    def closest_preceding_node_id(self, id_: int) -> int:
+        for i in range(self.m, 1, -1):
+            f = self.finger_table.get(i, -1)
+            if f != -1 and in_open(f, self.node_id, id_, self.m):
+                return f
+        return self.successor()
+
+    def find_successor(self, id_: int) -> dict:
+        """Return the node responsible for id_."""
+        succ = self.successor()
+        if succ == -1:
+            return {"ip": self.addr.ip, "port": self.addr.port, "id": self.node_id}
+        if in_open_closed(id_, self.node_id, succ, self.m):
+            n = self.id_to_chordnode_map[succ]
+            return {"ip": n.ip, "port": n.port, "id": succ}
+        n_prime = self.closest_preceding_node_id(id_)
+        if n_prime == self.node_id:
+            n = self.id_to_chordnode_map[succ]
+            return {"ip": n.ip, "port": n.port, "id": succ}
+        return self.id_to_chordnode_map[n_prime].proxy.rpc_find_successor(id_)
+
+    # --------------------------------------------------------------------------
+    # RPC-exposed methods
+    # --------------------------------------------------------------------------
+
+    def rpc_ping(self) -> bool:
+        return True
+
+    def rpc_get_predecessor(self) -> Optional[dict]:
+        pid = self.predecessor()
+        if pid == -1:
+            return None
+        n = self.id_to_chordnode_map[pid]
+        return {"ip": n.ip, "port": n.port, "id": pid}
+
+    def rpc_get_successor(self) -> Optional[dict]:
+        sid = self.successor()
+        if sid == -1:
+            return None
+        n = self.id_to_chordnode_map[sid]
+        return {"ip": n.ip, "port": n.port, "id": sid}
+
+    def rpc_notify(self, node_dict):
+        self.notify(node_dict)
+        return True
+
+    def rpc_find_successor(self, id_: int) -> dict:
+        return self.find_successor(id_)

@@ -3,6 +3,8 @@ from xmlrpc.server import SimpleXMLRPCRequestHandler as rpc_rqh
 import xmlrpc.client as rpc_cli
 import requests
 from typing import Optional as optional
+from xmlrpc.client import ServerProxy
+
 
 class RequestHandler(rpc_rqh):
     rpc_paths = ('/RPC2',)
@@ -18,14 +20,23 @@ def is_valid_uri(uri:str) -> bool:
     return False
 
 
-def get_uri_proxy(ip, port) -> tuple[optional[rpc_cli.ServerProxy], str]:
-    uri = f"http://{ip}:{port}"
-    
-    if (is_valid_uri(uri)):
-        new_proxy = rpc_cli.ServerProxy(uri, verbose=True)
-        return new_proxy, uri
-        
-    else:
-        return None, uri
+# chord_rpc.py
+import time
+from xmlrpc.client import ServerProxy
+
+def get_uri_proxy(ip: str, port: int, retries: int = 12, base_delay: float = 0.05):
+    uri = f"http://{ip}:{port}/RPC2"
+    last_err = None
+    for attempt in range(retries):
+        try:
+            proxy = ServerProxy(uri, allow_none=True)
+            proxy.system.listMethods()
+            return proxy, uri
+        except Exception as e:
+            last_err = e
+            time.sleep(base_delay * (attempt + 1))  # tiny backoff
+    return None, uri
+
+
 
 
