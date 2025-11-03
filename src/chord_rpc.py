@@ -4,7 +4,7 @@ import xmlrpc.client as rpc_cli
 import requests
 from typing import Optional as optional
 from xmlrpc.client import ServerProxy
-
+import time
 
 class RequestHandler(rpc_rqh):
     rpc_paths = ('/RPC2',)
@@ -20,9 +20,7 @@ def is_valid_uri(uri:str) -> bool:
     return False
 
 
-# chord_rpc.py
-import time
-from xmlrpc.client import ServerProxy
+
 
 def get_uri_proxy(ip: str, port: int, retries: int = 12, base_delay: float = 0.05):
     uri = f"http://{ip}:{port}/RPC2"
@@ -30,12 +28,14 @@ def get_uri_proxy(ip: str, port: int, retries: int = 12, base_delay: float = 0.0
     for attempt in range(retries):
         try:
             proxy = ServerProxy(uri, allow_none=True)
-            proxy.system.listMethods()
-            return proxy, uri
+            # Ping is an instance method you already expose on the node
+            if proxy.rpc_ping() is True:
+                return proxy, uri
         except Exception as e:
             last_err = e
-            time.sleep(base_delay * (attempt + 1))  # tiny backoff
+        time.sleep(base_delay * (attempt + 1))  # small backoff
     return None, uri
+
 
 
 

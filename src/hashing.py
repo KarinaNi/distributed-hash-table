@@ -1,11 +1,16 @@
+# hashing.py
 from hashlib import sha1
 
-def get_m_bit_hash(s:str, m:int):
-  sha1_hash = sha1(b'0', usedforsecurity=False)
-  sha1_hash.update(s.encode('UTF-8'))
-  sha1_out = str(int(sha1_hash.hexdigest(), 16))  # digest to hex str, convert to dec int, convert back to str
+def _sha1_int(data: bytes) -> int:
+    return int.from_bytes(sha1(data).digest(), "big")
 
-  return sha1_out[:m]
+def get_node_id(ip: str, port: int, m: int) -> int:
+    """Return an m-bit ID in [0, 2^m)."""
+    full = _sha1_int(f"{ip}:{port}".encode("utf-8"))
+    return full & ((1 << m) - 1)       
 
-def get_node_id(ip:str, port:int, m:int) -> int:
-  return int(get_m_bit_hash(f"{ip}:{port}", m))
+def get_key_id(key: str | bytes, m: int) -> int:
+    if isinstance(key, str):
+        key = key.encode("utf-8")
+    full = _sha1_int(key)
+    return full & ((1 << m) - 1)

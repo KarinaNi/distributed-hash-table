@@ -140,15 +140,19 @@ class ChordNode:
 
         succ = self.id_to_chordnode_map.get(succ_id)
 
-        # If successor is self or proxy missing, use local methods
+        # get successor's predecessor (locally if needed)
         if succ_id == self.node_id or succ is None or succ.proxy is None:
-            x = self.rpc_get_predecessor()   # local call
+            x = self.rpc_get_predecessor()
         else:
             x = succ.proxy.rpc_get_predecessor()
 
         if x:
             x_id = self.add_node_to_map(ChordNodeEntry(x["ip"], x["port"]))
-            if in_open(x_id, self.node_id, self.successor(), self.m):
+            # SPECIAL CASE: if successor==self and x is someone else, adopt x
+            if succ_id == self.node_id and x_id != self.node_id:
+                self.set_successor(x_id)
+            # normal Chord rule
+            elif in_open(x_id, self.node_id, self.successor(), self.m):
                 self.set_successor(x_id)
 
         # notify successor
@@ -158,12 +162,15 @@ class ChordNode:
             succ.proxy.rpc_notify({"ip": self.addr.ip, "port": self.addr.port, "id": self.node_id})
 
 
+
     def notify(self, node_dict):
         node_id = self.add_node_to_map(ChordNodeEntry(node_dict["ip"], node_dict["port"]))
         pred = self.predecessor()
-        if pred == -1 or in_open(node_id, pred, self.node_id, self.m):
+        # accept if no predecessor yet, or predecessor==self, or n' ∈ (pred, self)
+        if pred == -1 or pred == self.node_id or in_open(node_id, pred, self.node_id, self.m):
             self.set_predecessor(node_id)
             self.log(f"Predecessor set to {node_id}", 1)
+
 
     def check_predecessor(self):
         pid = self.predecessor()
