@@ -1,0 +1,11 @@
+from hashlib import sha1
+
+def get_m_bit_hash(s:str, m:int):
+  sha1_hash = sha1(b'0', usedforsecurity=False)
+  sha1_hash.update(s.encode('UTF-8'))
+  sha1_out = str(int(sha1_hash.hexdigest(), 16))  # digest to hex str, convert to dec int, convert back to str
+
+  return sha1_out[:m]
+
+def get_node_id(ip:str, port:int, m:int) -> int:
+  return int(get_m_bit_hash(f"{ip}:{port}", m))
