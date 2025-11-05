@@ -42,7 +42,8 @@ req Quueststart
 ### 1. Create First Node (New Ring)
 
 ```bash
-cd srcpython main.py --port 8080 -m 5
+cd src
+python main.py --port 8080 -m 5
 ```
 This creates a new Chord ring with the first node on port 8080.
 
