@@ -2,8 +2,6 @@
 Implementation of a structure p2p system.
 
 
-# Distributed Hash Table (Chord DHT)Implementation of a structured P2P system using the Chord protocol for distributed hash tables.
-
 ## Features- 
 ✅ **Week 1 (Oct 20-26)**: Socket connections via XML-RPC- 
 ✅ **Week 2 (Oct 27 - Nov 2)**: Create ring, join, and leave operations- 
