@@ -1,5 +1,6 @@
 # distributed-hash-table
 Implementation of a structure p2p system.
+<<<<<<< HEAD
 
 
 ## Features- 
@@ -366,3 +367,5 @@ Project Status
 Week 1: ✅ Complete - Socket connections established
 Week 2: ✅ Complete - Create, join, leave operations
 Week 3: ✅ Complete - Stabilization and successor management
+=======
+>>>>>>> upstream/main
