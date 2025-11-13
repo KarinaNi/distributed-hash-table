@@ -22,11 +22,7 @@ def get_uri_proxy(ip, port) -> tuple[optional[rpc_cli.ServerProxy], str]:
     uri = f"http://{ip}:{port}"
     
     if (is_valid_uri(uri)):
-<<<<<<< HEAD
         new_proxy = rpc_cli.ServerProxy(uri, verbose=False)  # Changed from True to False
-=======
-        new_proxy = rpc_cli.ServerProxy(uri, verbose=True)
->>>>>>> upstream/main
         return new_proxy, uri
         
     else:
