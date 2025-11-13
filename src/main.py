@@ -17,7 +17,9 @@ import types
 # Add src directory to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from node import ChordNode, ChordNode_Entry
+from node import ChordNode_Entry
+from dht_node import DHTNode
+
 import hashing
 
 
@@ -191,7 +193,8 @@ Examples:
     
     # Create node
     try:
-        node = ChordNode(args.ip, args.port, args.m, args.verbose)
+        # Use the DHT-specific node implementation
+        node = DHTNode(args.ip, args.port, args.m, args.verbose)
         runner = ChordNodeRunner(node, args.stabilize_interval)
         
         # Create ring or join network
