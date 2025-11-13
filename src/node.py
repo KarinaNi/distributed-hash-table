@@ -14,19 +14,25 @@ class ChordNode_Entry:
         self.proxy = proxy
 
 class ChordNode:
-    id_to_chordnode_map:dict = {}  # ID to node info
-    finger_table:dict = {}         # index to ID
     addr:ChordNode_Entry
     node_id:int = -1
     max_id:int = 0  # 2^m - 1
+    REPLICATION_FACTOR = 3
 
     def __init__(self, ip:str, port:int, m:int, verbose:int=0):
+        self.id_to_chordnode_map:dict = {}  # ID to node info
+        self.finger_table:dict = {}         # index to ID
+        self.finger_table[0] = -1  # Predecessor
+        for i in range(1, m + 1):
+            self.finger_table[i] = -1  # Finger entries
         self.addr = ChordNode_Entry(ip, port)
         self.m = m
         self.verbose = verbose
         self.max_id = pow(2, m) - 1
         self.chord_id = hashing.get_node_id(ip, port, m)
         self.node_id = self.chord_id  # FIX: Set node_id properly
+        self.data_store = {}
+        
 
         # Initialize finger table
         self.finger_table[0] = -1  # Predecessor
@@ -113,6 +119,42 @@ class ChordNode:
         else:
             self.log(f"Tried to add_node_to_map, but already had ID {node_id} in the map...", 2)  # Changed from 1 to 2
             return node_id  # Changed from -1 to node_id
+
+    def _replicate_to_successors(self, key: str, value: str):
+        replicas_needed = self.REPLICATION_FACTOR - 1
+        if replicas_needed <= 0:
+            return
+
+        seen = set()
+        current_id = self.successor()
+
+        while replicas_needed > 0 and current_id >= 0 and current_id != self.node_id:
+            if current_id in seen:
+                break
+            seen.add(current_id)
+
+            if current_id not in self.id_to_chordnode_map:
+                break
+
+            succ_entry = self.id_to_chordnode_map[current_id]
+            try:
+                succ_entry.proxy.store_replica(key, value)
+                self.log(f"Replicated key '{key}' to node {current_id}", 1)
+
+                # Walk to that node's successor to continue the chain
+                next_dict = succ_entry.proxy.get_successor_node(self.node_id)
+                next_id = hashing.get_node_id(next_dict['ip'], next_dict['port'], self.m)
+                self.add_node_to_map(ChordNode_Entry(next_dict['ip'], next_dict['port']))
+                current_id = next_id
+                replicas_needed -= 1
+            except Exception as e:
+                self.log(f"Error replicating key '{key}' to {current_id}: {e}", 1)
+                break
+    
+    def store_replica(self, key: str, value: str):
+        self.data_store[key] = value
+        self.log(f"Stored replica key '{key}' with value '{value}'", 1)
+        return True
 
     # FIX: Handle dict input from RPC
     def add_node_from_dict(self, node_dict:dict) -> int:
@@ -279,6 +321,61 @@ class ChordNode:
         succ = self.find_successor(node_id)
         return {'ip': succ.ip, 'port': succ.port}
     
+    def _store_primary(self, key: str, value: str):
+        self.data_store[key] = value
+        self.log(f"Stored primary key '{key}' with value '{value}'", 1)
+        # Replicate to successors
+        self._replicate_to_successors(key, value)
+        return True
+
+    def put_primary(self, key: str, value: str):
+        return self._store_primary(key, value)
+    
+    def get_from_primary(self, key: str) -> optional[str]:
+        if key in self.data_store:
+            value = self.data_store[key]
+            self.log(f"Retrieved primary key '{key}' with value '{value}'", 1)
+            return value
+        else:
+            self.log(f"Key '{key}' not found in primary store", 1)
+            return None
+    
+    def put(self, key: str, value: str) -> bool:
+        key_id = hashing.get_key_id(key, self.m)
+        self.log(f"Putting key '{key}' with ID {key_id}", 1)
+
+        succ = self.find_successor(key_id)
+        succ_id = hashing.get_node_id(succ.ip, succ.port, self.m)
+        self.add_node_to_map(ChordNode_Entry(succ.ip, succ.port))
+
+        if succ_id == self.node_id:
+            return self._put_primary(key, value)
+        else:
+            try:
+                result = self.id_to_chordnode_map[succ_id].proxy.put_primary(key, value)
+                return result
+            except Exception as e:
+                self.log(f"Error in put RPC to node {succ_id}: {e}", 1)
+                return False
+    
+    def get(self, key: str) -> optional[str]:
+        key_id = hashing.get_key_id(key, self.m)
+        self.log(f"Getting key '{key}' with ID {key_id}", 1)
+
+        succ = self.find_successor(key_id)
+        succ_id = hashing.get_node_id(succ.ip, succ.port, self.m)
+        self.add_node_to_map(ChordNode_Entry(succ.ip, succ.port))
+
+        if succ_id == self.node_id:
+            return self._get_from_primary(key)
+        else:
+            try:
+                result = self.id_to_chordnode_map[succ_id].proxy.get_from_primary(key)
+                return result
+            except Exception as e:
+                self.log(f"Error in get RPC to node {succ_id}: {e}", 1)
+                return None
+    
     # NEW: Leave operation
     def leave(self):
         """Gracefully leave the network"""
@@ -329,3 +426,5 @@ class ChordNode:
 
         # Run the server's main loop
         self.server.serve_forever()
+    
+

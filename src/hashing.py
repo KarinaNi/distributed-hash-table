@@ -9,3 +9,7 @@ def get_m_bit_hash(s:str, m:int):
 
 def get_node_id(ip:str, port:int, m:int) -> int:
   return int(get_m_bit_hash(f"{ip}:{port}", m))
+
+def get_key_id(key: str, m: int) -> int:
+    """Return an m-bit hash for an application key."""
+    return int(get_m_bit_hash(key, m))
