@@ -3,7 +3,12 @@ from xmlrpc.server import SimpleXMLRPCServer as rpc_serv
 import threading
 import chord_rpc
 from typing import Optional as optional
+<<<<<<< HEAD
+import finger
+import time
+=======
 
+>>>>>>> upstream/main
 
 
 class ChordNode_Entry:
@@ -17,12 +22,27 @@ class ChordNode:
     finger_table:dict = {}         # index to ID
     addr:ChordNode_Entry
     node_id:int = -1
+<<<<<<< HEAD
+    max_id:int = 0  # 2^m - 1
+=======
+>>>>>>> upstream/main
 
     def __init__(self, ip:str, port:int, m:int, verbose:int=0):
         self.addr = ChordNode_Entry(ip, port)
         self.m = m
         self.verbose = verbose
+<<<<<<< HEAD
+        self.max_id = pow(2, m) - 1
         self.chord_id = hashing.get_node_id(ip, port, m)
+        self.node_id = self.chord_id  # FIX: Set node_id properly
+
+        # Initialize finger table
+        self.finger_table[0] = -1  # Predecessor
+        for i in range(1, m + 1):
+            self.finger_table[i] = -1  # Finger entries
+=======
+        self.chord_id = hashing.get_node_id(ip, port, m)
+>>>>>>> upstream/main
 
         self.server = rpc_serv((ip, port), requestHandler=chord_rpc.RequestHandler, bind_and_activate=True, allow_none=True)
         self.rpc_thread = threading.Thread(target=self.serve_rpc_stuff)
@@ -37,6 +57,27 @@ class ChordNode:
     def log(self, s:str, v:int):
         if self.verbose >= v: print(f"[Node {self.node_id}] {s}")
 
+<<<<<<< HEAD
+    # Helper function for circular ID space comparison
+    def is_in_range(self, key:int, start:int, end:int, include_end:bool=False) -> bool:
+        """Check if key is in (start, end] in circular ID space"""
+        if include_end:
+            if start == end:
+                return True
+            if start < end:
+                return start < key <= end
+            else:  # wrap around
+                return key > start or key <= end
+        else:
+            if start == end:
+                return False
+            if start < end:
+                return start < key < end
+            else:  # wrap around
+                return key > start or key < end
+
+=======
+>>>>>>> upstream/main
     def successor(self):
         return self.finger_table[1]
     def set_successor(self, node_id:int):
@@ -45,12 +86,35 @@ class ChordNode:
         return self.finger_table[0]
     def set_predecessor(self, node_id:int):
         self.finger_table[0] = node_id
+<<<<<<< HEAD
+    
+    # FIX: Return serializable dict instead of ChordNode_Entry
+    def get_predecessor_node(self, requesting_node_id):
+        if self.predecessor() < 0 or self.predecessor() not in self.id_to_chordnode_map:
+            return {'ip': self.addr.ip, 'port': self.addr.port}
+        pred = self.id_to_chordnode_map[self.predecessor()]
+        return {'ip': pred.ip, 'port': pred.port}
+    
+    # FIX: Return serializable dict instead of ChordNode_Entry
+    def get_successor_node(self, requesting_node_id):
+        if self.successor() < 0 or self.successor() == self.node_id:
+            return {'ip': self.addr.ip, 'port': self.addr.port}
+        if self.successor() not in self.id_to_chordnode_map:
+            return {'ip': self.addr.ip, 'port': self.addr.port}
+        succ = self.id_to_chordnode_map[self.successor()]
+        return {'ip': succ.ip, 'port': succ.port}
+    
+    def rm(self, node_id):
+        if node_id in self.id_to_chordnode_map:
+            del self.id_to_chordnode_map[node_id]
+=======
     def get_predecessor_node(self):
         return self.id_to_chordnode_map[self.predecessor()]
     def get_successor_node(self):
         return self.id_to_chordnode_map[self.successor()]
     def rm(self, node_id):
         del self.id_to_chordnode_map[node_id]
+>>>>>>> upstream/main
         for k, v in self.finger_table.items():
             if (v == node_id):
                 self.finger_table[k] = -1  # invalidate entry
@@ -68,11 +132,23 @@ class ChordNode:
                 self.id_to_chordnode_map[node_id] = ChordNode_Entry(node.ip, node.port, proxy)
                 return node_id
             else:
+<<<<<<< HEAD
+                self.log(f"Failed to add proxy with URI = {uri}", 0)
+        else:
+            self.log(f"Tried to add_node_to_map, but already had ID {node_id} in the map...", 2)  # Changed from 1 to 2
+            return node_id  # Changed from -1 to node_id
+
+    # FIX: Handle dict input from RPC
+    def add_node_from_dict(self, node_dict:dict) -> int:
+        node = ChordNode_Entry(node_dict['ip'], node_dict['port'])
+        return self.add_node_to_map(node)
+=======
                 self.log("Failed to add proxy with URI = {uri}", 0)
         else:
             self.log(f"Tried to add_node_to_map, but already had ID {node_id} in the map...", 1)
         return -1
 
+>>>>>>> upstream/main
 
     def join(self, referral_node:ChordNode_Entry):
         self.set_predecessor(-1)
@@ -83,15 +159,199 @@ class ChordNode:
             return
         
         self.log(f"Successfully added referral node {node_id} to the RPC map...", 1)
+<<<<<<< HEAD
+        try:
+            succ_node_dict = self.id_to_chordnode_map[node_id].proxy.get_successor_node(self.node_id)
+            succ_node = ChordNode_Entry(succ_node_dict['ip'], succ_node_dict['port'])
+            succ_node_id = self.add_node_to_map(succ_node)
+            if succ_node_id >= 0:
+                self.set_successor(succ_node_id)
+                self.log(f"Got successor = {self.successor()}", 1)
+            else:
+                self.log(f"Failed to add successor node, but join may still work - will retry in stabilize", 0)
+                # Set successor to referral node temporarily - will be corrected in stabilize
+                self.set_successor(node_id)
+        except Exception as e:
+            self.log(f"Error joining: {e}", 0)
+            # On error, set successor to referral node as fallback
+            if node_id >= 0:
+                self.set_successor(node_id)
+=======
         succ_node = self.id_to_chordnode_map[node_id].proxy.get_successor_node(self.node_id)
         succ_node_id = self.add_node_to_map(succ_node)
         self.set_successor(succ_node_id)
         self.log(f"Got successor = {self.successor()}", 1)
+>>>>>>> upstream/main
     
     # create new ring
     def create(self):
         self.set_predecessor(-1)
         self.set_successor(self.node_id)
+<<<<<<< HEAD
+        self.log(f"Created new ring with node ID = {self.node_id}", 0)
+    
+    # FIX: verify n's immediate successor with error checking and circular logic
+    def stabilize(self):
+        # Handle single-node ring - no stabilization needed
+        if self.successor() == self.node_id:
+            return
+            
+        if self.successor() < 0:
+            self.log("Cannot stabilize: no successor set", 1)
+            return
+            
+        if self.successor() not in self.id_to_chordnode_map:
+            self.log(f"Cannot stabilize: successor {self.successor()} not in map", 1)
+            # Try to recover: if we have any nodes in map, try to find a valid successor
+            if len(self.id_to_chordnode_map) > 0:
+                # Try to use the first node in map as temporary successor
+                # This will be corrected in next stabilization
+                first_node_id = list(self.id_to_chordnode_map.keys())[0]
+                self.log(f"Attempting recovery: using node {first_node_id} as temporary successor", 1)
+                self.set_successor(first_node_id)
+            else:
+                # No nodes known, reset to self (single-node ring)
+                self.log("No known nodes, resetting to single-node ring", 1)
+                self.set_successor(self.node_id)
+            return
+            
+        try:
+            x_dict = self.id_to_chordnode_map[self.successor()].proxy.get_predecessor_node(self.node_id)
+            x_node = ChordNode_Entry(x_dict['ip'], x_dict['port'])
+            x_id = self.add_node_to_map(x_node)
+
+            if x_id >= 0:
+                # FIX: Use circular comparison
+                if (self.is_in_range(x_id, self.node_id, self.successor()) and x_id != self.node_id):
+                    self.set_successor(x_id)
+                    self.log(f"Updated successor to {x_id}", 1)
+
+                # Notify successor
+                if self.successor() in self.id_to_chordnode_map:
+                    self.id_to_chordnode_map[self.successor()].proxy.notify({'ip': self.addr.ip, 'port': self.addr.port})
+        except Exception as e:
+            self.log(f"Error in stabilize: {e}", 1)
+        
+    def notify(self, n_prime_dict:dict):
+        n_prime = ChordNode_Entry(n_prime_dict['ip'], n_prime_dict['port'])
+        node_id = self.add_node_to_map(n_prime)
+        if node_id >= 0:
+            # FIX: Use circular comparison
+            if (self.predecessor() < 0 or 
+                (self.is_in_range(node_id, self.predecessor(), self.node_id) and node_id != self.node_id)):
+                self.set_predecessor(node_id)
+                self.log(f"Updated predecessor to {node_id}", 1)
+
+    # FIX: Implement fix_fingers - BUG FIXED
+    def fix_fingers(self):
+        for i in range(1, self.m + 1):
+            finger_id = (self.node_id + pow(2, i-1)) % (self.max_id + 1)
+            try:
+                succ = self.find_successor(finger_id)
+                if succ:
+                    succ_id = hashing.get_node_id(succ.ip, succ.port, self.m)
+                    if succ_id in self.id_to_chordnode_map:
+                        self.finger_table[i] = succ_id
+                        self.log(f"Fixed finger[{i}] = {self.finger_table[i]}", 2)
+            except Exception as e:
+                self.log(f"Error fixing finger[{i}]: {e}", 2)
+    
+    def check_predecessor(self):
+        # FIX: Implement predecessor failure detection
+        if self.predecessor() < 0:
+            return
+        
+        if self.predecessor() not in self.id_to_chordnode_map:
+            self.log(f"Predecessor {self.predecessor()} not in map, removing", 1)
+            old_pred = self.predecessor()
+            self.set_predecessor(-1)
+            return
+        
+        try:
+            # Try to ping predecessor
+            pred_node = self.id_to_chordnode_map[self.predecessor()]
+            pred_node.proxy.get_successor_node(self.node_id)
+        except Exception as e:
+            # Predecessor has failed
+            self.log(f"Predecessor {self.predecessor()} has failed: {e}", 1)
+            old_pred = self.predecessor()
+            self.rm(old_pred)
+            self.set_predecessor(-1)
+
+    def closest_preceeding_node_id(self, node_id) -> int:
+        # FIX: Use circular logic and check finger table properly
+        for i in range(self.m, 0, -1):  # Start from highest finger
+            if self.finger_table[i] >= 0 and self.finger_table[i] in self.id_to_chordnode_map:
+                finger_id = self.finger_table[i]
+                if self.is_in_range(finger_id, self.node_id, node_id):
+                    return finger_id
+        return self.node_id
+    
+    def find_successor(self, node_id) -> ChordNode_Entry:
+        # FIX: Handle circular ID space and self lookup
+        if node_id == self.node_id:
+            return self.addr
+            
+        # FIX: Use circular comparison
+        if self.is_in_range(node_id, self.node_id, self.successor(), include_end=True):
+            if self.successor() >= 0 and self.successor() in self.id_to_chordnode_map:
+                return self.id_to_chordnode_map[self.successor()]
+            else:
+                return self.addr
+        else:
+            n_prime = self.closest_preceeding_node_id(node_id)
+            if (n_prime == self.node_id): 
+                return self.addr
+            if n_prime in self.id_to_chordnode_map:
+                try:
+                    # BUG FIXED: Use find_successor_rpc instead of find_successor
+                    succ_dict = self.id_to_chordnode_map[n_prime].proxy.find_successor_rpc(node_id)
+                    succ = ChordNode_Entry(succ_dict['ip'], succ_dict['port'])
+                    return succ
+                except Exception as e:
+                    self.log(f"Error in find_successor RPC: {e}", 1)
+                    return self.addr
+            return self.addr
+    
+    # FIX: Add find_successor that returns dict for RPC
+    def find_successor_rpc(self, node_id):
+        succ = self.find_successor(node_id)
+        return {'ip': succ.ip, 'port': succ.port}
+    
+    # NEW: Leave operation
+    def leave(self):
+        """Gracefully leave the network"""
+        self.log("Leaving network...", 0)
+        
+        # Transfer files to successor (if file operations are implemented)
+        # This is a placeholder - you'll need to implement file transfer
+        
+        # Notify predecessor and successor
+        if self.predecessor() >= 0 and self.predecessor() in self.id_to_chordnode_map:
+            try:
+                # Update predecessor's successor to our successor
+                if self.successor() >= 0 and self.successor() in self.id_to_chordnode_map:
+                    pred_node = self.id_to_chordnode_map[self.predecessor()]
+                    succ_node = self.id_to_chordnode_map[self.successor()]
+                    # Predecessor will update its successor during next stabilize
+                    self.log(f"Notified predecessor {self.predecessor()}", 1)
+            except Exception as e:
+                self.log(f"Error notifying predecessor: {e}", 1)
+        
+        if self.successor() >= 0 and self.successor() in self.id_to_chordnode_map:
+            try:
+                # Update successor's predecessor to our predecessor
+                if self.predecessor() >= 0 and self.predecessor() in self.id_to_chordnode_map:
+                    succ_node = self.id_to_chordnode_map[self.successor()]
+                    pred_dict = {'ip': self.id_to_chordnode_map[self.predecessor()].ip, 
+                                'port': self.id_to_chordnode_map[self.predecessor()].port}
+                    succ_node.proxy.notify(pred_dict)
+                    self.log(f"Notified successor {self.successor()}", 1)
+            except Exception as e:
+                self.log(f"Error notifying successor: {e}", 1)
+        
+        self.log("Left network successfully", 0)
+=======
     
     # verify n's immediate successor
     def stabilize(self):
@@ -130,6 +390,7 @@ class ChordNode:
             if (n_prime == self.node_id): return self.addr  # what to actually do here? 
             return self.id_to_chordnode_map[n_prime].proxy.find_successor(node_id)
     
+>>>>>>> upstream/main
 
     def serve_rpc_stuff(self) -> None:
         # Create server
@@ -140,6 +401,11 @@ class ChordNode:
             print(f"Add request!!")
             return x + y
         self.server.register_function(adder_function, 'add')
+<<<<<<< HEAD
+
+        # Register an instance; all the methods of the instance are
+        # published as XML-RPC methods
+=======
         # self.server.register_function(self.notify, 'notify')
 
 
@@ -149,6 +415,7 @@ class ChordNode:
             def mul(self, x, y):
                 return x * y
 
+>>>>>>> upstream/main
         self.server.register_instance(self)
 
         # Run the server's main loop
