@@ -32,7 +32,7 @@ class ChordNode:
         self.chord_id = hashing.get_node_id(ip, port, m)
         self.node_id = self.chord_id  # FIX: Set node_id properly
         self.data_store = {}
-        
+        self.r = 2 # number of successors to store
 
         # Initialize finger table
         self.finger_table[0] = -1  # Predecessor

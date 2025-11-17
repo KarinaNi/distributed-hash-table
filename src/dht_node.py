@@ -1,6 +1,7 @@
 from typing import Optional as optional
 import hashing
-from chord_base import ChordNodeBase, ChordNode_Entry
+from chord_base import ChordNodeBase
+from convenience import *
 
 class DHTNode(ChordNodeBase):
     REPLICATION_FACTOR = 3
@@ -38,7 +39,7 @@ class DHTNode(ChordNodeBase):
         self.log(f"Putting key '{key}' with ID {key_id}", 1)
         succ = self.find_successor(key_id)
         succ_id = hashing.get_node_id(succ.ip, succ.port, self.m)
-        self.add_node_to_map(ChordNode_Entry(succ.ip, succ.port))
+        self.add_node_to_map(SockAddr(succ.ip, succ.port))
 
         if succ_id == self.node_id:
             return self.put_primary(key, value)
@@ -54,7 +55,7 @@ class DHTNode(ChordNodeBase):
         self.log(f"Getting key '{key}' with ID {key_id}", 1)
         succ = self.find_successor(key_id)
         succ_id = hashing.get_node_id(succ.ip, succ.port, self.m)
-        self.add_node_to_map(ChordNode_Entry(succ.ip, succ.port))
+        self.add_node_to_map(SockAddr(succ.ip, succ.port))
 
         if succ_id == self.node_id:
             return self.get_from_primary(key)

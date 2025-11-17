@@ -17,7 +17,7 @@ import types
 # Add src directory to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from node import ChordNode_Entry
+from convenience import *
 from dht_node import DHTNode
 
 import hashing
@@ -71,7 +71,7 @@ def print_status(node):
             print(f"  [{i}] Finger[{i}]: {node.finger_table.get(i, -1)}")
     print(f"\nKnown Nodes: {len(node.id_to_chordnode_map)}")
     for node_id, entry in node.id_to_chordnode_map.items():
-        print(f"  ID {node_id}: {entry.ip}:{entry.port}")
+        print(f"  ID {node_id}: {entry.addr.ip}:{entry.addr.port}")
     print("="*60 + "\n")
 
 
@@ -93,7 +93,7 @@ def parse_command(cmd_str, node, runner):
                 return
             ip = cmd[1]
             port = int(cmd[2])
-            referral = ChordNode_Entry(ip, port)
+            referral = SockAddr(ip, port)
             print(f"Joining network via {ip}:{port}...")
             node.join(referral)
             print("Join completed. Use 'status' to check.")
@@ -175,7 +175,7 @@ Examples:
                        help='Number of bits in identifier space (default: 5)')
     parser.add_argument('--join', nargs=2, metavar=('IP', 'PORT'),
                        help='Join existing network via IP:PORT')
-    parser.add_argument('-v', '--verbose', type=int, default=1,
+    parser.add_argument('-v', '--verbose', type=int, default=0,
                        help='Verbosity level: 0=minimal, 1=normal, 2=debug (default: 1)')
     parser.add_argument('--stabilize-interval', type=int, default=5,
                        help='Stabilization interval in seconds (default: 5)')
@@ -202,7 +202,7 @@ Examples:
             join_ip, join_port = args.join
             join_port = int(join_port)
             print(f"\nJoining network via {join_ip}:{join_port}...")
-            referral = ChordNode_Entry(join_ip, join_port)
+            referral = SockAddr(join_ip, join_port)
             node.join(referral)
             print("Join completed.")
         else:
