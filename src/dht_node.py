@@ -8,11 +8,9 @@ import shutil
 from glob import glob
 
 DATA_SYNC_SECONDS = 5
+REPLICATION_FACTOR = 0
 
 class DHTNode(ChordNodeBase):
-    REPLICATION_FACTOR = 3
-
-
     def __init__(self, ip: str, port: int, m: int, verbose: int = 0):
         super().__init__(ip, port, m, verbose)
         self.data_store:dict = {}  # key_id to key map (file value is not stored in memory)
@@ -116,7 +114,7 @@ class DHTNode(ChordNodeBase):
         succ_id = hashing.get_node_id(succ.ip, succ.port, self.m)
         self.add_node_to_map(SockAddr(succ.ip, succ.port))
         if succ_id == self.node_id:
-            return self.put_primary(path)
+            return self.put_primary(hash_path)
         else:
             try:
                 return self.id_to_chordnode_map[succ_id].proxy.put(path)

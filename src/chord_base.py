@@ -12,7 +12,7 @@ FOUR_HORSEMEN_OF_CONN_ERRORS = (ConnectionError, ConnectionAbortedError, Connect
 class ChordNodeBase:
     node_id:int = -1
     max_id:int = 0  # 2^m - 1
-    REPLICATION_FACTOR = 3
+    REPLICATION_FACTOR = 0
 
     def __init__(self, ip:str, port:int, m:int, verbose:int=0):
         self.id_to_chordnode_map:dict[int,ChordNode_Entry] = {}  # ID to node info
