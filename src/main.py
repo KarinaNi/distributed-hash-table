@@ -130,6 +130,23 @@ def parse_command(cmd_str, node, runner):
             succ = node.find_successor(target_id)
             succ_id = hashing.get_node_id(succ.ip, succ.port, node.m)
             print(f"Successor: {succ.ip}:{succ.port} (ID: {succ_id})")
+
+        elif action == "get" or action == "g":
+            if len(cmd) != 2:
+                print(f"Usage: get <filepath>")
+                return
+            fpath = cmd[1]
+            print(f"Putting file '{fpath}'...")
+            contents = node.get(fpath)
+            print(f"Got file with contents:\n{contents}")
+            
+        elif action == "put" or action == "p":
+            if len(cmd) != 2:
+                print(f"Usage: put <filepath>")
+                return
+            fpath = cmd[1]
+            print(f"Putting file '{fpath}'...")
+            node.put(fpath)
         
         elif action == "help" or action == "h":
             print("\nAvailable Commands:")

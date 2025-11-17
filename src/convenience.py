@@ -45,4 +45,13 @@ def is_in_range(key:int, start:int, end:int, include_end:bool=False) -> bool:
             return start < key < end
         else:  # wrap around
             return key > start or key < end
-        
+
+
+def get_path_with_no_data_dir(path:str) -> str:
+   token = "CHORD_ROOT/"
+   idx = path.find(token)
+   if (idx==-1):
+      return path  # assume it's already stripped
+   
+   to_cut = idx + len(token)
+   return path[to_cut:]

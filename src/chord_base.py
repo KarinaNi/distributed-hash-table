@@ -111,7 +111,7 @@ class ChordNodeBase:
         for k, v in self.finger_table.items():
             if (v == node_id):
                 self.finger_table[k] = -1  # invalidate entry
-            elif (k > 0 and v >= 0 and first_live_entry == -1 and v != self.node_id):
+            elif (k > 0 and v >= 0 and first_live_entry == -1):
                 first_live_entry = v
 
         for k,v in self.finger_table.items():
@@ -122,8 +122,6 @@ class ChordNodeBase:
     # add node to map and init proxy, and return corresponding ID
     def add_node_to_map(self, addr:SockAddr) -> int:
         node_id = hashing.get_node_id(addr.ip, addr.port, self.m)
-        # if (node_id == self.node_id):
-        #     return node_id
 
         if (node_id not in self.id_to_chordnode_map):
             self.log(f"Attempting to add ID {node_id} to map with address = {addr.ip, addr.port}", 1)
@@ -145,43 +143,43 @@ class ChordNodeBase:
         addr = SockAddr_from_dict(addr_dict)
         return self.add_node_to_map(addr)
 
-    # create replicas of data on the appropriate number of successors
-    def _replicate_to_successors(self, key: str, value: str) -> None:
-        replicas_needed = self.REPLICATION_FACTOR - 1
-        if replicas_needed <= 0:
-            return
+    # # create replicas of data on the appropriate number of successors
+    # def _replicate_to_successors(self, key: str, value: str) -> None:
+    #     replicas_needed = self.REPLICATION_FACTOR - 1
+    #     if replicas_needed <= 0:
+    #         return
 
-        seen = set()
-        current_id = self.successor()
+    #     seen = set()
+    #     current_id = self.successor()
 
-        while replicas_needed > 0 and current_id >= 0 and current_id != self.node_id:
-            if current_id in seen:
-                break
-            seen.add(current_id)
+    #     while replicas_needed > 0 and current_id >= 0 and current_id != self.node_id:
+    #         if current_id in seen:
+    #             break
+    #         seen.add(current_id)
 
-            if current_id not in self.id_to_chordnode_map:
-                break
+    #         if current_id not in self.id_to_chordnode_map:
+    #             break
 
-            succ_entry = self.id_to_chordnode_map[current_id]
-            try:
-                succ_entry.proxy.store_replica(key, value)
-                self.log(f"Replicated key '{key}' to node {current_id}", 1)
+    #         succ_entry = self.id_to_chordnode_map[current_id]
+    #         try:
+    #             succ_entry.proxy.store_replica(key, value)
+    #             self.log(f"Replicated key '{key}' to node {current_id}", 1)
 
-                # Walk to that node's successor to continue the chain
-                next_dict = succ_entry.proxy.get_successor_node()
-                next_id = self.add_node_from_dict(next_dict)
+    #             # Walk to that node's successor to continue the chain
+    #             next_dict = succ_entry.proxy.get_successor_node()
+    #             next_id = self.add_node_from_dict(next_dict)
                 
-                current_id = next_id
-                replicas_needed -= 1
-            except Exception as e:
-                self.log(f"Error replicating key '{key}' to {current_id}: {e}", 1)
-                break
+    #             current_id = next_id
+    #             replicas_needed -= 1
+    #         except Exception as e:
+    #             self.log(f"Error replicating key '{key}' to {current_id}: {e}", 1)
+    #             break
     
-    # store a key/value into the data_store dict
-    def store_replica(self, key: str, value: str) -> bool:
-        self.data_store[key] = value
-        self.log(f"Stored replica key '{key}' with value '{value}'", 1)
-        return True
+    # # store a key/value into the data_store dict
+    # def store_replica(self, key: str, value: str) -> bool:
+    #     self.data_store[key] = value
+    #     self.log(f"Stored replica key '{key}' with value '{value}'", 1)
+    #     return True
 
     # join the network via a random referral node. The joining node
     # will search for its smallest successor via the referral node.
@@ -361,65 +359,65 @@ class ChordNodeBase:
         succ = self.find_successor(node_id)
         return succ.get_dict()
     
-    # store a key that actually belongs to us (i.e., not a replica)
-    def _store_primary(self, key: str, value: str) -> bool:
-        self.data_store[key] = value
-        self.log(f"Stored primary key '{key}' with value '{value}'", 1)
-        # Replicate to successors
-        self._replicate_to_successors(key, value)
-        return True
+    # # store a key that actually belongs to us (i.e., not a replica)
+    # def _store_primary(self, key: str, value: str) -> bool:
+    #     self.data_store[key] = value
+    #     self.log(f"Stored primary key '{key}' with value '{value}'", 1)
+    #     # Replicate to successors
+    #     self._replicate_to_successors(key, value)
+    #     return True
 
-    # gonna be honest with you idk about this one
-    def put_primary(self, key: str, value: str) -> bool:
-        return self._store_primary(key, value)
+    # # gonna be honest with you idk about this one
+    # def put_primary(self, key: str, value: str) -> bool:
+    #     return self._store_primary(key, value)
     
-    # retrieve the value of a key from your primary (non-replica) storage
-    def get_from_primary(self, key: str) -> optional[str]:
-        if key in self.data_store:
-            value = self.data_store[key]
-            self.log(f"Retrieved primary key '{key}' with value '{value}'", 1)
-            return value
-        else:
-            self.log(f"Key '{key}' not found in primary store", 1)
-            return None
+    # # retrieve the value of a key from your primary (non-replica) storage
+    # def get_from_primary(self, key: str) -> optional[str]:
+    #     if key in self.data_store:
+    #         value = self.data_store[key]
+    #         self.log(f"Retrieved primary key '{key}' with value '{value}'", 1)
+    #         return value
+    #     else:
+    #         self.log(f"Key '{key}' not found in primary store", 1)
+    #         return None
     
-    # place a key into either your own primary storage, or locate the 
-    # successor to the file key and rpc them
-    def put(self, key: str, value: str) -> bool:
-        key_id = hashing.get_key_id(key, self.m)
-        self.log(f"Putting key '{key}' with ID {key_id}", 1)
+    # # place a key into either your own primary storage, or locate the 
+    # # successor to the file key and rpc them
+    # def put(self, key: str, value: str) -> bool:
+    #     key_id = hashing.get_key_id(key, self.m)
+    #     self.log(f"Putting key '{key}' with ID {key_id}", 1)
 
-        succ = self.find_successor(key_id)
-        succ_id = self.add_node_to_map(SockAddr(succ.ip, succ.port))
+    #     succ = self.find_successor(key_id)
+    #     succ_id = self.add_node_to_map(SockAddr(succ.ip, succ.port))
         
 
-        if succ_id == self.node_id:
-            return self.put_primary(key, value)
-        else:
-            try:  # not going to lie, idk why this was put_primary() and not put(). but if there was a good reason, feel free to revert
-                result = self.id_to_chordnode_map[succ_id].proxy.put(key, value)
-                return result
-            except Exception as e:
-                self.log(f"Error in put RPC to node {succ_id}: {e}", 1)
-                return False
+    #     if succ_id == self.node_id:
+    #         return self.put_primary(key, value)
+    #     else:
+    #         try:  # not going to lie, idk why this was put_primary() and not put(). but if there was a good reason, feel free to revert
+    #             result = self.id_to_chordnode_map[succ_id].proxy.put(key, value)
+    #             return result
+    #         except Exception as e:
+    #             self.log(f"Error in put RPC to node {succ_id}: {e}", 1)
+    #             return False
     
-    # retrieve the value of a key from your or someone else's storage
-    def get(self, key: str) -> optional[str]:
-        key_id = hashing.get_key_id(key, self.m)
-        self.log(f"Getting key '{key}' with ID {key_id}", 1)
+    # # retrieve the value of a key from your or someone else's storage
+    # def get(self, key: str) -> optional[str]:
+    #     key_id = hashing.get_key_id(key, self.m)
+    #     self.log(f"Getting key '{key}' with ID {key_id}", 1)
 
-        succ = self.find_successor(key_id)
-        succ_id = self.add_node_to_map(SockAddr(succ.ip, succ.port))
+    #     succ = self.find_successor(key_id)
+    #     succ_id = self.add_node_to_map(SockAddr(succ.ip, succ.port))
 
-        if succ_id == self.node_id:
-            return self.get_from_primary(key)
-        else:
-            try:  # ok same thing here tbh. as well as the calls to missing functions
-                result = self.id_to_chordnode_map[succ_id].proxy.get(key)
-                return str(result) if result is not None else None
-            except Exception as e:
-                self.log(f"Error in get RPC to node {succ_id}: {e}", 1)
-                return None
+    #     if succ_id == self.node_id:
+    #         return self.get_from_primary(key)
+    #     else:
+    #         try:  # ok same thing here tbh. as well as the calls to missing functions
+    #             result = self.id_to_chordnode_map[succ_id].proxy.get(key)
+    #             return str(result) if result is not None else None
+    #         except Exception as e:
+    #             self.log(f"Error in get RPC to node {succ_id}: {e}", 1)
+    #             return None
     
     # NEW: Leave operation
     def leave(self):
