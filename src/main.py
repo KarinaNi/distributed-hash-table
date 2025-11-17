@@ -72,6 +72,8 @@ def print_status(node):
     print(f"\nKnown Nodes: {len(node.id_to_chordnode_map)}")
     for node_id, entry in node.id_to_chordnode_map.items():
         print(f"  ID {node_id}: {entry.addr.ip}:{entry.addr.port}")
+    print(f"Files:")
+    print(node.print_data_store())
     print("="*60 + "\n")
 
 
@@ -136,7 +138,7 @@ def parse_command(cmd_str, node, runner):
                 print(f"Usage: get <filepath>")
                 return
             fpath = cmd[1]
-            print(f"Putting file '{fpath}'...")
+            print(f"Getting file '{fpath}'...")
             contents = node.get(fpath)
             print(f"Got file with contents:\n{contents}")
             
@@ -146,7 +148,7 @@ def parse_command(cmd_str, node, runner):
                 return
             fpath = cmd[1]
             print(f"Putting file '{fpath}'...")
-            node.put(fpath)
+            node.put_path(fpath)
         
         elif action == "help" or action == "h":
             print("\nAvailable Commands:")
@@ -192,8 +194,8 @@ Examples:
                        help='Number of bits in identifier space (default: 5)')
     parser.add_argument('--join', nargs=2, metavar=('IP', 'PORT'),
                        help='Join existing network via IP:PORT')
-    parser.add_argument('-v', '--verbose', type=int, default=0,
-                       help='Verbosity level: 0=minimal, 1=normal, 2=debug (default: 1)')
+    parser.add_argument('-v', '--verbose', action='count', default=0,
+                       help='Verbosity level: 0=minimal, 1=normal, 2=debug, 3=all (use format -v, -vv, -vvv)')
     parser.add_argument('--stabilize-interval', type=int, default=5,
                        help='Stabilization interval in seconds (default: 5)')
     parser.add_argument('--no-auto-stabilize', action='store_true',

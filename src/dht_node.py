@@ -35,7 +35,7 @@ class DHTNode(ChordNodeBase):
                 f.write(contents)
         else:
             self.log(f"Given new filepath {new_path} (from {old_path}), but no contents to write to it!!", 0)
-        self.data_store[key] = new_path
+        self.data_store[int(key)] = new_path
         return key,new_path
 
     # stare a new file (need the old path the store it in the right place and get the key)
@@ -46,13 +46,10 @@ class DHTNode(ChordNodeBase):
         return True
 
     # store a key that actually belongs to us (i.e., not a replica) from a remote destination
-    def store_primary(self, path: str):
-        contents = ""
-        with open(path, 'r') as f:
-            contents = f.read()
+    def store_primary(self, path: str, contents:str):
         key,new_path = self._store(path, contents)
 
-        self.log(f"Stored primary key '{key}' with path '{path}'", 1)
+        self.log(f"Stored primary key '{key}' with path '{new_path}'", 1)
     
         self._replicate_to_successors(new_path, contents)
         return True
@@ -89,8 +86,8 @@ class DHTNode(ChordNodeBase):
                 self.log(f"Error replicating path '{path}' to {current_id}: {e}", 1)
                 break
 
-    def put_primary(self, path: str):
-        return self.store_primary(path)
+    def put_primary(self, path: str, contents:str):
+        return self.store_primary(path, contents)
 
     # retrieve the value of a key from your local storage
     def get_from_local(self, path: str) -> optional[str]:
@@ -102,22 +99,30 @@ class DHTNode(ChordNodeBase):
             self.log(f"Path '{path}' not found in primary store", 1)
             return None
 
-    # place contents of a path into either your own primary storage, or locate the 
-    # # successor to the file key and rpc them the path to copy
-    def put(self, path: str) -> bool:
+    # load in the contents of a given path, trim it, and call put()
+    def put_path(self, path_not_trimmed: str) -> bool:
         # TODO: allow more than just the basename
-        hash_path = os.path.basename(path)
-        key_id = hashing.get_key_id(hash_path, self.m)
-
+        path = os.path.basename(path_not_trimmed)
+        
+        with open(path_not_trimmed, 'r') as f:
+            contents = f.read()
+        return self.put(path, contents)
+    
+    # place contents of a file into either your own primary storage, or locate the 
+    # successor to the file key and rpc them the filename and contents
+    def put(self, path:str, contents:str) -> bool:
+        key_id = hashing.get_key_id(path, self.m)
         self.log(f"Putting path '{path}' with ID {key_id}", 1)
+
         succ = self.find_successor(key_id)
         succ_id = hashing.get_node_id(succ.ip, succ.port, self.m)
         self.add_node_to_map(SockAddr(succ.ip, succ.port))
+
         if succ_id == self.node_id:
-            return self.put_primary(hash_path)
+            return self.put_primary(path, contents)
         else:
             try:
-                return self.id_to_chordnode_map[succ_id].proxy.put(path)
+                return self.id_to_chordnode_map[succ_id].proxy.put(path, contents)
             except Exception as e:
                 self.log(f"Error in put RPC to node {succ_id}: {e}", 1)
                 return False
@@ -139,31 +144,42 @@ class DHTNode(ChordNodeBase):
                 self.log(f"Error in get RPC to node {succ_id}: {e}", 1)
                 return None
 
+    def absorb_files(self, batch:dict) -> None:
+        for path, contents in batch.items():
+            self.log(f"Absorbing file '{path}'", 2)
+            self.put(path,contents)
 
-    def absorb_other_data_store(self, other_data_store) -> None:
-        for path in other_data_store.values():
+    def load_local_files_batch(self, paths:list) -> dict[str,str]:
+        paths_to_contents = {}
+
+        for path in paths:
             if (os.path.isfile(path)):
-                self.store_primary(path)
-            else:
-                print(f"Couldn't find path {path} to absorb...", 1)
-
+                with open(path, 'r') as f:
+                    contents = f.read()
+                paths_to_contents[get_path_with_no_data_dir(path)] = contents
+        return paths_to_contents
 
     def sync_data_store(self):
+        self.log(f"Syncing data_store...", 3)
         now = dt.datetime.now()
         # look at all new/modified files in the past 2 epochs
         ago = now-dt.timedelta(seconds=(DATA_SYNC_SECONDS*2))
 
-        for root, dirs, files in os.walk(self.data_dir):  
-            for fname in files:
-                path = os.path.join(root, fname)
-                st = os.stat(path)    
-                mtime = dt.datetime.fromtimestamp(st.st_mtime)
-                if mtime > ago:
-                    # TODO: HANDLE CHANGED FILES/CONSISTENCY AMONG REPLICAS
-                    self.log(f"Found new/modified file {path} from {ago} seconds ago... total {len(self.data_store)} files", 1)
-                    cache_path = os.path.join(self.cache, os.path.basename(path))
-                    shutil.move(path, cache_path)
-                    self.put(cache_path)
+        # for root, dirs, files in os.walk(self.data_dir):  
+            # for fname in files:
+        for path in glob(f"{self.data_dir}/*"):
+            # path = os.path.join(root, fname)
+            if (os.path.isdir(path)): continue  # Limited to only files right now, no dirs
+            st = os.stat(path)    
+            mtime = dt.datetime.fromtimestamp(st.st_mtime)
+            # FIXME: THIS ALWAYS IS TRUE, BECAUSE WE REFRESH THE FILE IF IT'S DETECTED MODIFIED/NEW,
+            # THUS CHANGING THE LAST-MODIFIED TIMESTAMP, SO NEXT TIME AROUND IT IS ALSO MODIFIED
+            if mtime > ago:
+                # TODO: HANDLE CHANGED FILES/CONSISTENCY AMONG REPLICAS
+                self.log(f"Found new/modified file {path} from {ago} seconds ago... total {len(self.data_store)} files", 1)
+                cache_path = os.path.join(self.cache, os.path.basename(path))
+                shutil.move(path, cache_path)
+                self.put_path(cache_path)  # we're allowed to do this cause it's in our local storage already
 
 
     def reset_data_store(self, clear_cache:bool=False):
@@ -179,27 +195,74 @@ class DHTNode(ChordNodeBase):
             for fname in files:
                 path = os.path.join(root, fname)
                 self.log(f"Found file {path}... total {len(self.data_store)} files", 1)
-                self.put(path)
+                self.put_path(path)
 
 
     def move_to_cache(self, f_glob:str) -> None:
+        
         for f in glob(f"{self.data_dir}/{f_glob}"):
+            key = hashing.get_key_id(get_path_with_no_data_dir(f), self.m)
             if (not os.path.isdir(f)):
                 shutil.move(f, os.path.join(self.cache, get_path_with_no_data_dir(f)))
+                if key in self.data_store: del self.data_store[key]
 
     def clear_data_dir(self) -> None:
         for f in glob(f"{self.data_dir}/*"):
             if (not os.path.isdir(f)):
                 os.remove(f)
 
-    # TODO: TRANSFER KEYS/FILES FORWARD WHEN NEEDED 
-    def notify(self, n_prime_dict:dict) -> None:
-        super().notify(n_prime_dict)
+    # return dict of path,contents to successor containing files it is responsible for.
+    # TODO: we do not have a way to recover if the return value is somehow lost.
+    def move_files_to_succ(self, succ_id) -> dict[str,str]:
+        self.log(f"Entered move_files_to_succ", 3)
+        files_to_pass_dict = {}
+        if (not self.can_reach_id(succ_id)):
+            self.log(f"move_files_to_succ couldn't reach {succ_id}...", 2)
+            return {}
+        self.log(f"move_files_to_succ could reach {succ_id}", 3)
+        for key,path in self.data_store.items():
+            # if the file is the successor's problem...
+            self.log(f"Checking path {path}...", 3)
+            if is_file_my_problem(key,succ_id,self.node_id):
+                files_to_pass_dict[key] = path
+        files:dict[str,str] = self.load_local_files_batch(list(files_to_pass_dict.values()))
+        self.log(f"Got files {files_to_pass_dict.values()} for ID {succ_id}", 2)
+        # move files out of local into cache
+        # TODO: identify which files weren't successfully transferred, and retain those?
+        for path in files_to_pass_dict.values():
+            self.move_to_cache(get_path_with_no_data_dir(path))
+        return files
+
+    # add logic to pull files from predecessor and push to successor
+    def stabilize(self) -> None:
+        super().stabilize()
+        self.sync_data_store()
+        # FIXME: REPLICATION/MODIFIED FILES ARE NOT HANDLED YET!!
+        # pull files/keys from predecessor
+        if (self.can_reach_id(self.predecessor())):
+            print(f"Tring to add files...")
+            files_to_add = self.id_to_chordnode_map[self.predecessor()].proxy.move_files_to_succ(self.node_id)
+            self.log(f"Got {len(files_to_add.keys())} files from predecessor {self.predecessor()}, adding...", 1)
+            self.absorb_files(files_to_add)
+        # push files/keys to successor
+        # if (self.can_reach_id(self.successor())):
+        #     print(f"Trying to push files...")
+        #     files_to_move = self.move_files_to_succ(self.successor())
+        #     self.log(f"Got {len(files_to_move.keys())} files for {self.successor()}, pushing...", 1)
+        #     self.id_to_chordnode_map[self.successor()].proxy.absorb_files(files_to_move)
+
 
     def leave(self):
-        if (self.successor() >= 0):
-            self.id_to_chordnode_map[self.successor()].proxy.absorb_other_data_store(self.data_store)
+        if (self.can_reach_id(self.successor())):
+            # hand all files over to successor
+            self.id_to_chordnode_map[self.successor()].proxy.absorb_files(self.load_local_files_batch(list(self.data_store.values())))
             self.move_to_cache("*") # just to save 'em
             self.clear_data_dir()
             
         super().leave()
+
+    def print_data_store(self) -> str:
+        s = ""
+        for key,path in self.data_store.items():
+            s += f"{key}: {path}" + (" (replica)" if not is_file_my_problem(key,self.node_id,self.predecessor()) else "") + "\n"
+        return s

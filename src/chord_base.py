@@ -3,7 +3,6 @@ from xmlrpc.server import SimpleXMLRPCServer as rpc_serv
 import threading
 import chord_rpc
 from typing import Optional as optional
-import finger
 import time
 from convenience import *
 
@@ -135,7 +134,7 @@ class ChordNodeBase:
                 self.log(f"Failed to add proxy with URI = {uri}", 0)
                 return -1
         else:
-            self.log(f"Tried to add_node_to_map, but already had ID {node_id} in the map...", 2)  # Changed from 1 to 2
+            self.log(f"Tried to add_node_to_map, but already had ID {node_id} in the map...", 3)  # Changed from 1 to 2
             return node_id  # Changed from -1 to node_id
     
     # add a node to the map based on a deserialized dict. return corresponding ID.
@@ -143,43 +142,9 @@ class ChordNodeBase:
         addr = SockAddr_from_dict(addr_dict)
         return self.add_node_to_map(addr)
 
-    # # create replicas of data on the appropriate number of successors
-    # def _replicate_to_successors(self, key: str, value: str) -> None:
-    #     replicas_needed = self.REPLICATION_FACTOR - 1
-    #     if replicas_needed <= 0:
-    #         return
-
-    #     seen = set()
-    #     current_id = self.successor()
-
-    #     while replicas_needed > 0 and current_id >= 0 and current_id != self.node_id:
-    #         if current_id in seen:
-    #             break
-    #         seen.add(current_id)
-
-    #         if current_id not in self.id_to_chordnode_map:
-    #             break
-
-    #         succ_entry = self.id_to_chordnode_map[current_id]
-    #         try:
-    #             succ_entry.proxy.store_replica(key, value)
-    #             self.log(f"Replicated key '{key}' to node {current_id}", 1)
-
-    #             # Walk to that node's successor to continue the chain
-    #             next_dict = succ_entry.proxy.get_successor_node()
-    #             next_id = self.add_node_from_dict(next_dict)
-                
-    #             current_id = next_id
-    #             replicas_needed -= 1
-    #         except Exception as e:
-    #             self.log(f"Error replicating key '{key}' to {current_id}: {e}", 1)
-    #             break
-    
-    # # store a key/value into the data_store dict
-    # def store_replica(self, key: str, value: str) -> bool:
-    #     self.data_store[key] = value
-    #     self.log(f"Stored replica key '{key}' with value '{value}'", 1)
-    #     return True
+    # whether the ID can be contacted by us (exists, is not us, and is in our map)
+    def can_reach_id(self, node_id) -> bool:
+        return node_id >= 0 and node_id in self.id_to_chordnode_map and node_id != self.node_id 
 
     # join the network via a random referral node. The joining node
     # will search for its smallest successor via the referral node.
@@ -192,9 +157,7 @@ class ChordNodeBase:
         
         self.log(f"Successfully added referral node {node_id} to the RPC map...", 1)
         try:
-            print(f"MAP: {self.id_to_chordnode_map}")
             succ_node_dict = self.id_to_chordnode_map[node_id].proxy.get_successor_node()
-            print(succ_node_dict)
             succ_node_id = self.add_node_from_dict(succ_node_dict)
             if succ_node_id >= 0:
                 self.set_successor(succ_node_id)
@@ -217,7 +180,7 @@ class ChordNodeBase:
         self.log(f"Created new ring with node ID = {self.node_id}", 0)
     
     # Verify n's immediate successor with error checking and circular logic
-    def stabilize(self):
+    def stabilize(self) -> None:
         # Handle single-node ring - no stabilization needed
         if self.successor() < 0:
             self.log("Cannot stabilize: no successor set", 2)
@@ -242,15 +205,20 @@ class ChordNodeBase:
             x_dict = self.id_to_chordnode_map[self.successor()].proxy.get_predecessor_node()
             x_id = self.add_node_from_dict(x_dict)
 
-            if x_id >= 0 and x_dict != self.node_id:
+            if x_id >= 0:
                 # Use circular comparison
-                if (is_in_range(x_id, self.node_id, self.successor()) and x_id != self.node_id):
+                if (is_in_range(x_id, self.node_id, self.successor(), include_start=False, include_end=False)):
                     self.set_successor(x_id)
                     self.log(f"Updated successor to {x_id}", 1)
 
                 # Notify successor
                 if self.successor() in self.id_to_chordnode_map:
                     self.id_to_chordnode_map[self.successor()].proxy.notify(self.addr.get_dict())
+        except FOUR_HORSEMEN_OF_CONN_ERRORS:
+            # presumably, successor has failed..
+            self.log(f"Error in stabilize: connection to ID {self.successor()} failed.", 0)
+            self.rm (self.successor())
+            # we're not going to try again. just wait for the next stabilize.
         except Exception as e:
             self.log(f"Error in stabilize: {e}", 1)
         
@@ -261,7 +229,7 @@ class ChordNodeBase:
         if node_id >= 0:
             # Use circular comparison
             if (self.predecessor() < 0 or 
-                (is_in_range(node_id, self.predecessor(), self.node_id) and node_id != self.node_id)):
+                (is_in_range(node_id, self.predecessor(), self.node_id, include_end=False,include_start=False))):
                 self.set_predecessor(node_id)
                 self.log(f"Updated predecessor to {node_id}", 1)
 
@@ -278,7 +246,7 @@ class ChordNodeBase:
                     succ_id = hashing.get_node_id(succ.ip, succ.port, self.m)
                     if succ_id in self.id_to_chordnode_map and succ_id != self.node_id:
                         self.finger_table[i] = succ_id
-                        self.log(f"Fixed finger[{i}] = {self.finger_table[i]}", 2)
+                        self.log(f"Fixed finger[{i}] = {self.finger_table[i]}", 3)
             except Exception as e:
                 self.log(f"Error fixing finger[{i}]: {e}", 2)
     
@@ -313,7 +281,7 @@ class ChordNodeBase:
         for i in range(self.m, 0, -1):  # Start from highest finger
             if self.finger_table[i] >= 0 and self.finger_table[i] in self.id_to_chordnode_map:
                 finger_id = self.finger_table[i]
-                if is_in_range(finger_id, self.node_id, node_id):
+                if is_in_range(finger_id, self.node_id, node_id, include_start=False,include_end=False):
                     return finger_id
         return self.node_id
     
@@ -326,7 +294,7 @@ class ChordNodeBase:
             return self.addr
             
         # FIX: Use circular comparison
-        if is_in_range(node_id, self.node_id, self.successor(), include_end=True):
+        if is_in_range(node_id, self.node_id, self.successor(), include_end=True,include_start=False):
             if self.successor() >= 0 and self.successor() in self.id_to_chordnode_map:
                 return self.id_to_chordnode_map[self.successor()].addr
             else:
@@ -359,73 +327,10 @@ class ChordNodeBase:
         succ = self.find_successor(node_id)
         return succ.get_dict()
     
-    # # store a key that actually belongs to us (i.e., not a replica)
-    # def _store_primary(self, key: str, value: str) -> bool:
-    #     self.data_store[key] = value
-    #     self.log(f"Stored primary key '{key}' with value '{value}'", 1)
-    #     # Replicate to successors
-    #     self._replicate_to_successors(key, value)
-    #     return True
-
-    # # gonna be honest with you idk about this one
-    # def put_primary(self, key: str, value: str) -> bool:
-    #     return self._store_primary(key, value)
-    
-    # # retrieve the value of a key from your primary (non-replica) storage
-    # def get_from_primary(self, key: str) -> optional[str]:
-    #     if key in self.data_store:
-    #         value = self.data_store[key]
-    #         self.log(f"Retrieved primary key '{key}' with value '{value}'", 1)
-    #         return value
-    #     else:
-    #         self.log(f"Key '{key}' not found in primary store", 1)
-    #         return None
-    
-    # # place a key into either your own primary storage, or locate the 
-    # # successor to the file key and rpc them
-    # def put(self, key: str, value: str) -> bool:
-    #     key_id = hashing.get_key_id(key, self.m)
-    #     self.log(f"Putting key '{key}' with ID {key_id}", 1)
-
-    #     succ = self.find_successor(key_id)
-    #     succ_id = self.add_node_to_map(SockAddr(succ.ip, succ.port))
-        
-
-    #     if succ_id == self.node_id:
-    #         return self.put_primary(key, value)
-    #     else:
-    #         try:  # not going to lie, idk why this was put_primary() and not put(). but if there was a good reason, feel free to revert
-    #             result = self.id_to_chordnode_map[succ_id].proxy.put(key, value)
-    #             return result
-    #         except Exception as e:
-    #             self.log(f"Error in put RPC to node {succ_id}: {e}", 1)
-    #             return False
-    
-    # # retrieve the value of a key from your or someone else's storage
-    # def get(self, key: str) -> optional[str]:
-    #     key_id = hashing.get_key_id(key, self.m)
-    #     self.log(f"Getting key '{key}' with ID {key_id}", 1)
-
-    #     succ = self.find_successor(key_id)
-    #     succ_id = self.add_node_to_map(SockAddr(succ.ip, succ.port))
-
-    #     if succ_id == self.node_id:
-    #         return self.get_from_primary(key)
-    #     else:
-    #         try:  # ok same thing here tbh. as well as the calls to missing functions
-    #             result = self.id_to_chordnode_map[succ_id].proxy.get(key)
-    #             return str(result) if result is not None else None
-    #         except Exception as e:
-    #             self.log(f"Error in get RPC to node {succ_id}: {e}", 1)
-    #             return None
-    
     # NEW: Leave operation
     def leave(self):
         """Gracefully leave the network"""
         self.log("Leaving network...", 0)
-        
-        # Transfer files to successor (if file operations are implemented)
-        # This is a placeholder - you'll need to implement file transfer
         
         # Notify predecessor and successor
         if self.predecessor() >= 0 and self.predecessor() in self.id_to_chordnode_map:
