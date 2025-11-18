@@ -50,7 +50,7 @@ def test_convenience_helpers():
   print(f"pass.\n")
 
   print(f"Testing get_path_with_no_data_dir...",end=None)
-  fut = conv.get_path_with_no_data_dir
+  fut = conv.get_base_path
   p = "my/file/path"
   root_p = "shared_dir/8080/CHORD_ROOT/"
 
@@ -68,7 +68,8 @@ def test_convenience_helpers():
   fut = conv.is_file_my_problem
   assert fut(6,6,4), f"{pfx} Key 6 is node 6's problem"
   assert not fut(4,6,4), f"{pfx} Key 4 is a replica on node 6"
-  assert not fut(3,6,4), f"{pfx} Key 4 is a replica on node 6"
+  assert not fut(3,6,4), f"{pfx} Key 3 is a replica on node 6"
+  assert not fut(5,6,4), f"{pfx} Key 5 is a node 6's problem"
   assert fut(8,6,7), f"{pfx} Key 8 is node 6's problem (modulo)"
   assert not fut(7,6,7), f"{pfx} Key 7 is a replica on node 6 (modulo)"
   print(f"pass.")

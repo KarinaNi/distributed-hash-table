@@ -120,6 +120,7 @@ def parse_command(cmd_str, node, runner):
         elif action == "close" or action == "exit" or action == "quit":
             print("Shutting down node...")
             runner.stop()
+            node.leave()
             print("Node closed. Exiting.")
             return "exit"
         
@@ -148,7 +149,7 @@ def parse_command(cmd_str, node, runner):
                 return
             fpath = cmd[1]
             print(f"Putting file '{fpath}'...")
-            node.put_path(fpath)
+            node.put_external_path(fpath)
         
         elif action == "help" or action == "h":
             print("\nAvailable Commands:")
@@ -190,10 +191,8 @@ Examples:
                        help='IP address to bind to (default: 127.0.0.1)')
     parser.add_argument('--port', type=int, required=True,
                        help='Port number to bind to (required)')
-    parser.add_argument('-m', type=int, default=5,
-                       help='Number of bits in identifier space (default: 5)')
-    parser.add_argument('--join', nargs=2, metavar=('IP', 'PORT'),
-                       help='Join existing network via IP:PORT')
+    # parser.add_argument('-m', type=int, default=5,
+    #                    help='Number of bits in identifier space (default: 5)')
     parser.add_argument('-v', '--verbose', action='count', default=0,
                        help='Verbosity level: 0=minimal, 1=normal, 2=debug, 3=all (use format -v, -vv, -vvv)')
     parser.add_argument('--stabilize-interval', type=int, default=5,
@@ -201,13 +200,18 @@ Examples:
     parser.add_argument('--no-auto-stabilize', action='store_true',
                        help='Disable automatic periodic stabilization')
     
+    init_action = parser.add_mutually_exclusive_group(required=True)
+    init_action.add_argument('--join', nargs=2, metavar=('IP', 'PORT'),
+                       help='Join existing network via IP:PORT')
+    init_action.add_argument("--create", type=int, metavar='m', help="Create a new ring given a value of m", dest='m')
+
     args = parser.parse_args()
     
     print("="*60)
     print("Chord DHT Node")
     print("="*60)
     print(f"Starting node on {args.ip}:{args.port}")
-    print(f"Identifier space: {2**args.m} (m={args.m})")
+    # print(f"Identifier space: {2**args.m} (m={args.m})")
     print("="*60)
     
     # Create node
@@ -222,11 +226,13 @@ Examples:
             join_port = int(join_port)
             print(f"\nJoining network via {join_ip}:{join_port}...")
             referral = SockAddr(join_ip, join_port)
-            node.join(referral)
+            if not node.join(referral):
+                print(f"Join failed. Aborting...")
+                exit(1)
             print("Join completed.")
         else:
             print("\nCreating new ring...")
-            node.create()
+            node.create(int(args.m), -1)  # unused value for r
             print("Ring created.")
         
         # Start periodic stabilization

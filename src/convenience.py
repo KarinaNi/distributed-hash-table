@@ -1,4 +1,7 @@
 from xmlrpc.client import ServerProxy
+from os import path as os_path
+from typing import Optional as optional
+import hashing
 
 # major change: ChordNode_Entry should only be used within one's
 # id_to_chordnode_map. there is no reason to be passing around proxies.
@@ -44,9 +47,11 @@ def is_in_range(key:int, start:int, end:int, include_end:bool=False, include_sta
     else:  # wrap around
         return key > start or key < end
 
+# this is a function in case we decide to do anything fancier
+def convert_non_chord_path(path:str) -> str:
+   return os_path.basename(path)
 
-
-def get_path_with_no_data_dir(path:str) -> str:
+def get_base_path(path:str) -> str:
   token = "CHORD_ROOT"
   idx = path.find(token)
   if (idx==-1):
@@ -63,3 +68,29 @@ def is_file_my_problem(key,node_id,pred_id) -> bool:
    if (pred_id == -1): return True
    return is_in_range(key,pred_id,node_id,include_start=False,include_end=True)
    
+
+# get file contents from a filename
+def fget(f:str, allow_invalid_path:bool=True) -> str:
+  if not os_path.isfile(f):
+    if not allow_invalid_path:
+       raise FileNotFoundError(f"Path '{f}' could not be found..")
+    return ""
+  with open(f, 'r') as file:
+    c = file.read()
+  return c
+
+# put contents into a file (given a filename)
+# we allow c to be none for convenience sake.
+# return indicates whether file was accessed.
+def fput(f:str, c:optional[str], append:bool=False) -> bool:
+  if c is None:
+    return False
+  with open(f, ('a' if append else 'w')) as file:
+    file.write(c)
+  return True
+
+
+# take path from data_store (i.e., not just any random path) and
+# get key from it
+def path_to_key(path:str, m:int) -> int:
+   return hashing.get_key_id(get_base_path(path), m)
