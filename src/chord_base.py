@@ -257,7 +257,7 @@ class ChordNodeBase:
                     self.id_to_chordnode_map[self.successor()].proxy.notify(self.addr.get_dict())
         except FIVE_HORSEMEN_OF_CONN_ERRORS as e:
             # presumably, successor has failed..
-            self.log(f"Error in stabilize: connection to ID {self.successor()} failed: {e}", 0)
+            self.log(f"Connection to ID {self.successor()} during stabilize failed: {e}", 0)
             self.rm (self.successor())
             # we're not going to try again. just wait for the next stabilize.
         except Exception as e:

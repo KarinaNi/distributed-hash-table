@@ -150,6 +150,10 @@ def parse_command(cmd_str, node, runner):
             fpath = cmd[1]
             print(f"Putting file '{fpath}'...")
             node.put_external_path(fpath)
+
+        elif action == "restore":
+            print(f"Restoring cached files...")
+            node.restore()
         
         elif action == "help" or action == "h":
             print("\nAvailable Commands:")

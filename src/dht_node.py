@@ -172,7 +172,7 @@ class DHTNode(ChordNodeBase):
             # stabilize rounds to move the files to the correct node, with O(n) time.
             put_func = self.put if can_fwd else self.put_primary
             if not (put_func(path,contents)):
-                failed_paths.append(path_to_key(path, self.m))
+                failed_paths.append(path)
         if (len(failed_paths)):
             self.log(f"absorb_predecessor_files: {len(failed_paths)} paths could not be moved: {failed_paths}", 0)
         return failed_paths
@@ -304,17 +304,18 @@ class DHTNode(ChordNodeBase):
         #     self.absorb_files(files_to_add)
         # push files/keys to successor
         if (self.can_reach_id(self.successor())):
-            print(f"Trying to push files...")
+            self.log(f"Trying to push files...",3)
             files_to_move = self.get_files_for_succ(self.predecessor())
-            self.log(f"Got {len(files_to_move.keys())} files for {self.successor()}, pushing...", 1)
+            if len (files_to_move):
+                self.log(f"Got {len(files_to_move.keys())} files for {self.successor()}, pushing...", 1)
 
-            # move files out of local into cache
-            self.move_to_cache(list(files_to_move.keys()), copy=False)
-            try:
-                failed_paths:list[str] = self.id_to_chordnode_map[self.successor()].proxy.absorb_predecessor_files(files_to_move, True) # type: ignore
-            except FIVE_HORSEMEN_OF_CONN_ERRORS:  # on connection error, return all keys from cache
-                failed_paths:list[str] = list(files_to_move.keys())
-            self.fetch_from_cache(failed_paths)  # return files that couldn't be transferred back into local storage
+                # move files out of local into cache
+                self.move_to_cache(list(files_to_move.keys()), copy=False)
+                try:
+                    failed_paths:list[str] = self.id_to_chordnode_map[self.successor()].proxy.absorb_predecessor_files(files_to_move, True) # type: ignore
+                except FIVE_HORSEMEN_OF_CONN_ERRORS:  # on connection error, return all keys from cache
+                    failed_paths:list[str] = list(files_to_move.keys())
+                self.fetch_from_cache(failed_paths)  # return files that couldn't be transferred back into local storage
 
 
     def leave(self):
@@ -324,20 +325,25 @@ class DHTNode(ChordNodeBase):
             self.sync_data_store()
             keys = list(self.data_store.keys())
             files_to_move = self.load_local_files_batch(keys)
-            self.log(f"Leaving, pushing {len(files_to_move)} files to successor {self.successor()}...",0)
+            if len(files_to_move):
+                self.log(f"Leaving, pushing {len(files_to_move)} files to successor {self.successor()}...",0)
 
-            self.move_to_cache(list(files_to_move.keys()), copy=False)
-            try:
-                # we prevent the files from being moved off of the successor (i.e., use put_primary, not put) 
-                # because otherwise the files will just end up back with us
-                failed_paths:list[str] = self.id_to_chordnode_map[self.successor()].proxy.absorb_predecessor_files(files_to_move, False) # type: ignore
-            except Exception as e:  # on connection error, return all keys from cache
-                self.log(f"Got exception {e} when trying to move files to successor",0)
-                failed_paths:list[str] = list(files_to_move.keys())
-            self.fetch_from_cache(failed_paths)  # keep files that we couldn't transfer in local
-            self.log(f"Kept {len(failed_paths)} files in local.", 1)
+                self.move_to_cache(list(files_to_move.keys()), copy=False)
+                try:
+                    # we prevent the files from being moved off of the successor (i.e., use put_primary, not put) 
+                    # because otherwise the files will just end up back with us
+                    failed_paths:list[str] = self.id_to_chordnode_map[self.successor()].proxy.absorb_predecessor_files(files_to_move, False) # type: ignore
+                except Exception as e:  # on connection error, return all keys from cache
+                    self.log(f"Got exception {e} when trying to move files to successor",0)
+                    failed_paths:list[str] = list(files_to_move.keys())
+                self.fetch_from_cache(failed_paths)  # keep files that we couldn't transfer in local
+                self.log(f"Kept {len(failed_paths)} files in local.", 0)
         super().leave()
             
+
+    # put all files from cache back into local (no overwrite)
+    def restore(self) -> None:
+        self.fetch_from_cache(list(self.cache.keys()), overwrite_existing=False)
 
     def print_data_store(self) -> str:
         s = ""
