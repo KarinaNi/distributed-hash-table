@@ -31,6 +31,11 @@ class ChordNodeBase:
         
         self.data_store = {}
 
+        # Lamport logical clock for distributed ordering
+        self.lamport: int = 0
+        # optional map to keep per-key lamport timestamps when needed
+        self.lamport_map: dict = {}
+
         self.server = rpc_serv((ip, port), requestHandler=chord_rpc.RequestHandler, bind_and_activate=True, allow_none=True, logRequests=False)
         self.rpc_thread = threading.Thread(target=self.serve_rpc_stuff)
         self.rpc_thread.start()
@@ -153,6 +158,18 @@ class ChordNodeBase:
     def add_node_from_dict(self, addr_dict:dict) -> int:
         addr = SockAddr_from_dict(addr_dict)
         return self.add_node_to_map(addr)
+
+    # Lamport clock helpers
+    def bump_lamport(self, incoming: int = None) -> int:
+        """Advance our lamport clock. If `incoming` is provided, set lamport to max(local, incoming)+1."""
+        if incoming is None:
+            self.lamport += 1
+        else:
+            self.lamport = max(self.lamport, int(incoming)) + 1
+        return self.lamport
+
+    def get_lamport(self) -> int:
+        return int(self.lamport)
 
     # whether the ID can be contacted by us (exists, is not us, and is in our map)
     def can_reach_id(self, node_id) -> bool:

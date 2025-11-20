@@ -50,23 +50,68 @@ class DHTNode(ChordNodeBase):
         return key,new_path
 
     # stare a new file (need the old path the store it in the right place and get the key)
-    def store_replica(self, path: str, contents:str):
-        key,path = self._store(path, contents)
-        
-        self.log(f"Stored replica with key '{key}', path '{path}'", 1)
+    def store_replica(self, path: str, contents:str, lamport_ts: int = None, origin_node_id: int = None):
+        # Accept optional lamport timestamp 
+        return self.store_replica_with_ts(path, contents, lamport_ts, origin_node_id)
+
+    def store_replica_with_ts(self, path: str, contents:str, lamport_ts: int = None, origin_node_id: int = None):
+        # iintegrate it into our lamport clock
+        if lamport_ts is not None:
+            self.bump_lamport(lamport_ts)
+
+        key, new_path = self._store(path, contents)
+
+        # Conflict resolution: prefer higher lamport; if tie, prefer lower origin node ID
+        existing_ts = self.lamport_map.get(int(key), None)
+        incoming_ts = int(lamport_ts) if lamport_ts is not None else self.get_lamport()
+        incoming_origin = origin_node_id
+
+        if existing_ts is not None:
+            if existing_ts > incoming_ts:
+                # Our local copy is newer; ignore incoming replica
+                self.log(f"Ignored older replica for key {key} (incoming {incoming_ts}, local {existing_ts})", 2)
+                return True
+            elif existing_ts == incoming_ts:
+                # Tie-breaker: prefer lower origin node ID
+                if incoming_origin is None:
+                    # No origin info: conservatively accept incoming
+                    chosen = 'incoming'
+                else:
+                    if int(incoming_origin) < int(self.node_id):
+                        chosen = 'incoming'
+                    else:
+                        chosen = 'local'
+
+                if chosen == 'local':
+                    self.log(f"Tie on lamport ({incoming_ts}) for key {key}: keeping local (node {self.node_id}) over incoming (node {incoming_origin})", 2)
+                    return True
+
+        # accept and record lamport and origin
+        self.lamport_map[int(key)] = incoming_ts
+        # record origin id optionally (not strictly necessary but helpful)
+        try:
+            self.lamport_map.setdefault('_origin_map', {})[int(key)] = incoming_origin
+        except Exception:
+            pass
+
+        self.log(f"Stored replica with key '{key}', path '{new_path}' (lamport={incoming_ts}, origin={incoming_origin})", 1)
         return True
 
     # store a key that actually belongs to us (i.e., not a replica) from a remote destination
     def store_primary(self, path: str, contents:str):
         key,new_path = self._store(path, contents)
 
-        self.log(f"Stored primary key '{key}' with path '{new_path}'", 1)
-    
-        self._replicate_to_successors(new_path, contents)
+        # advance our lamport clock for a local write
+        ts = self.bump_lamport()
+        self.lamport_map[int(key)] = ts
+        self.log(f"Stored primary key '{key}' with path '{new_path}' (lamport={ts})", 1)
+
+        # propagate lamport ts and our node id to replicas
+        self._replicate_to_successors(new_path, contents, lamport_ts=ts, origin_node_id=self.node_id)
         return True
 
         # create replicas of data on the appropriate number of successors
-    def _replicate_to_successors(self, path: str, contents:str) -> None:
+    def _replicate_to_successors(self, path: str, contents:str, lamport_ts: int = None, origin_node_id: int = None) -> None:
         replicas_needed = self.REPLICATION_FACTOR - 1
         if replicas_needed <= 0:
             return
@@ -81,8 +126,28 @@ class DHTNode(ChordNodeBase):
 
             succ_entry = self.id_to_chordnode_map[current_id]
             try:
-                succ_entry.proxy.store_replica(path, contents)
-                self.log(f"Replicated path '{path}' to node {current_id}", 1)
+                # propagate lamport timestamp and origin node id if available
+                if lamport_ts is None and origin_node_id is None:
+                    succ_entry.proxy.store_replica(path, contents)
+                else:
+                    # first try to call with both lamport and origin
+                    tried = False
+                    try:
+                        succ_entry.proxy.store_replica(path, contents, int(lamport_ts) if lamport_ts is not None else None, int(origin_node_id) if origin_node_id is not None else None) # type: ignore
+                        tried = True
+                    except TypeError:
+                        # remote method may not accept 4 args; try with lamport only
+                        pass
+
+                    if not tried:
+                        try:
+                            succ_entry.proxy.store_replica(path, contents, int(lamport_ts) if lamport_ts is not None else None) # type: ignore
+                            tried = True
+                        except TypeError:
+                            # fall back to old call
+                            succ_entry.proxy.store_replica(path, contents)
+
+                self.log(f"Replicated path '{path}' to node {current_id} (lamport={lamport_ts}, origin={origin_node_id})", 1)
 
                 # Walk to that node's successor to continue the chain
                 next_dict = succ_entry.proxy.get_successor_node()
