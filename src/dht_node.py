@@ -10,7 +10,7 @@ from threading import Lock
 
 
 DATA_SYNC_SECONDS = 5
-REPLICATION_FACTOR = 0
+REPLICATION_FACTOR = 3
 FIVE_HORSEMEN_OF_CONN_ERRORS = (ConnectionError, ConnectionAbortedError, ConnectionResetError, ConnectionRefusedError, TimeoutError)
 
 class DHTNode(ChordNodeBase):
