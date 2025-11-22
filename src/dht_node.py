@@ -209,21 +209,63 @@ class DHTNode(ChordNodeBase):
                 return False
 
     # retrieve the contents of a file from your or someone else's storage
-    def get(self, path: str) -> optional[str]:
-        key_id = hashing.get_key_id(get_base_path(path), self.m)
-        self.log(f"Getting path '{path}' with ID {key_id}", 1)
-        succ = self.find_successor(key_id)
-        succ_id = hashing.get_node_id(succ.ip, succ.port, self.m)
-        self.add_node_to_map(SockAddr(succ.ip, succ.port))
+def get(self, path: str) -> optional[str]:
+    key_id = hashing.get_key_id(get_base_path(path), self.m)
+    self.log(f"Getting path '{path}' with ID {key_id}", 1)
 
-        if succ_id == self.node_id:
-            return self.get_from_local(key_id, update_cache=True)
-        else:
-            try:
-                return self.id_to_chordnode_map[succ_id].proxy.get(path) # type: ignore
-            except Exception as e:
-                self.log(f"Error in get RPC to node {succ_id}: {e}", 1)
-                return None
+    # Find primary
+    succ = self.find_successor(key_id)
+    succ_id = hashing.get_node_id(succ.ip, succ.port, self.m)
+    self.add_node_to_map(SockAddr(succ.ip, succ.port))
+
+    # Case 1 — this node is the primary
+    if succ_id == self.node_id:
+        return self.get_from_local(key_id, update_cache=True)
+
+    # Case 2 — attempt to read from primary
+    try:
+        return self.id_to_chordnode_map[succ_id].proxy.get(path)
+    except FIVE_HORSEMEN_OF_CONN_ERRORS as e:
+        self.log(f"Primary node {succ_id} unreachable: {e}", 1)
+
+    # Case 3 — fallback to replicas
+    self.log(f"Falling back to replicas for key {key_id}...", 1)
+
+    tried = set([succ_id])
+    current_id = succ_id
+
+    while True:
+        # Find next successor
+        try:
+            next_info = self.id_to_chordnode_map[current_id].proxy.get_successor_node()
+            next_id = self.add_node_from_dict(next_info)
+        except FIVE_HORSEMEN_OF_CONN_ERRORS:
+            self.log(f"Unable to reach successor of {current_id}", 1)
+            return None
+
+        # Loop detection / exhaustion
+        if next_id is None or next_id in tried:
+            self.log(f"No replicas left to try for key {key_id}", 1)
+            return None
+
+        tried.add(next_id)
+
+        # Try reading from replica
+        try:
+            if next_id == self.node_id:
+                val = self.get_from_local(key_id, update_cache=True)
+            else:
+                val = self.id_to_chordnode_map[next_id].proxy.get(path)
+
+            if val is not None:
+                self.log(f"Replica for key {key_id} found at node {next_id}", 1)
+                return val
+        except FIVE_HORSEMEN_OF_CONN_ERRORS:
+            self.log(f"Replica node {next_id} unreachable; checking next...", 1)
+
+        current_id = next_id
+
+
 
     # called via RPC with a list of path, contents to store in our data_store.
     # paths should be "base" paths (i.e., without the "CHORD_ROOT" prefix), however,
