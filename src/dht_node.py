@@ -10,34 +10,83 @@ from threading import Lock
 
 
 DATA_SYNC_SECONDS = 5
-REPLICATION_FACTOR = 3
 FIVE_HORSEMEN_OF_CONN_ERRORS = (ConnectionError, ConnectionAbortedError, ConnectionResetError, ConnectionRefusedError, TimeoutError)
 
 class DHTNode(ChordNodeBase):
-    def __init__(self, ip: str, port: int, m: int, verbose: int = 0):
-        super().__init__(ip, port, m, verbose)
+    def __init__(self, ip: str, port: int, verbose: int = 0):
+        super().__init__(ip, port, verbose)
         self.data_store:dict = {}  # key_id to key map (file value is not stored in memory)
-        # self.cache_store:dict = {} # cached files key_id to key map
+        self.replicas:list[int] = [] # key_ids that are replicas (hence should not be moved off of our local storage)
         self.data_dir = f"shared_dir/{port}/CHORD_ROOT"
+
         self.cache:dict[str,str] = {}  # basepath to contents, stored in memory (for fast access, storing in-flight files)
-        self.cache_max_size = -1  # TODO: not implemented
-        # self.cache_dir = f"{self.data_dir}/chord_cache"
         self.lock = Lock()
 
         os.makedirs(self.data_dir, exist_ok=True)
         self.reset_data_store()
 
+
+    def reset_data_store(self):
+        for path in glob(self.data_dir):
+            if os.path.isfile(path):
+                self.log(f"Found file {path}... total {len(self.data_store)} files", 1)
+                self.put(get_base_path(path), fget(path))
+
+        for path in glob(self.data_dir):
+            if os.path.isfile(path):
+                # idk if we really need to bother locking here?
+                if path_to_key(path, self.m) not in self.data_store:
+                    # after 'put'-ing all of our files, we remove any files that did
+                    # not end up in our data_store (i.e., they belonged to somebody else)
+                    self.move_to_cache([path], copy=False)
+                    self.log(f"Moved file '{path}' into cache since it was not in our data_store", 1)
+
+    # ========== storing chord keys ========== #
+
+    def put_will_be_primary(self, path) -> bool:
+        key_id = hashing.get_key_id(path, self.m)
+        succ = self.find_successor(key_id)
+        succ_id = hashing.get_node_id(succ.ip, succ.port, self.m)
+
+        return key_id == succ_id
+
+    # place contents of a file into either your own primary storage, or locate the 
+    # successor to the file key and rpc them the filename and contents
+    def put(self, path:str, contents:str) -> bool:
+        key_id = hashing.get_key_id(path, self.m)
+        self.log(f"Putting path '{path}' with ID {key_id}", 1)
+
+        succ = self.find_successor(key_id)
+        succ_id = self.add_node_to_map(SockAddr(succ.ip, succ.port))
+        
+        if succ_id == self.node_id:
+            return self.put_primary(path, contents)
+        else:
+            try:
+                # find successor returns the node responsible for the key, so we can call put_primary()
+                return self.id_to_chordnode_map[succ_id].proxy.put_primary(path, contents) # type: ignore
+            except Exception as e:
+                self.log(f"Error in put RPC to node {succ_id}: {e}", 1)
+                return False
+
+    def put_primary(self, path: str, contents:str):
+        return self.store_primary(path, contents)
+
     # store a file in our local storage. return the key (hashed filename).
     # if the file exists already, update our data_store and file contents.
-    def _store(self, old_path:str, contents:optional[str]=None) -> tuple[int,str]:
+    def store(self, old_path:str, contents:optional[str]=None) -> tuple[int,str]:
         path = get_base_path(old_path)
         key = hashing.get_key_id(path, self.m)
         new_path = os.path.join(self.data_dir, path)
-        self.log(f"_store: new path = {new_path}", 2)
+        self.log(f"store(): new path = {new_path}", 2)
 
-        # update file contents if given (very not efficient method)
-        if not fput(new_path, contents):
-            self.log(f"Failed writing contents to path {new_path}", 0)
+        # FIXME: THIS IS A *TERRIBLE* SOLUTION FOR CHECKING IF WE NEED TO UPDATE THE 
+        # FILE CONTENTS. GENUINELY UNFATHOMABLY AWFUL. IT IS HERE BECAUSE I WANT THINGS 
+        # TO WORK NO MATTER HOW BAD. BUT BY GOD DO WE NEED SOMETHING BETTER THAN THIS
+        if not ((os.path.isfile(new_path)) and fget(new_path) == contents):
+            # update file contents if given (very not efficient method)
+            if not fput(new_path, contents):
+                self.log(f"Failed writing contents to path {new_path}", 0)
         else:
             with self.lock:
                 self.data_store[int(key)] = new_path
@@ -49,17 +98,30 @@ class DHTNode(ChordNodeBase):
 
         return key,new_path
 
-    # stare a new file (need the old path the store it in the right place and get the key)
-    def store_replica(self, path: str, contents:str, lamport_ts: int = None, origin_node_id: int = None):
-        # Accept optional lamport timestamp 
-        return self.store_replica_with_ts(path, contents, lamport_ts, origin_node_id)
+    # store a key that actually belongs to us (i.e., not a replica)
+    def store_primary(self, path: str, contents:str):
+        key,new_path = self.store(path, contents)
+        # if the file was previously a replica, make sure it isn't identified that way anymore
+        if key in self.replicas:
+            self.replicas.remove(key)
 
-    def store_replica_with_ts(self, path: str, contents:str, lamport_ts: int = None, origin_node_id: int = None):
+        # advance our lamport clock for a local write
+        ts = self.bump_lamport()
+        self.lamport_map[int(key)] = ts
+        self.log(f"Stored primary key '{key}' with path '{new_path}' (lamport={ts})", 1)
+
+        # propagate lamport ts and our node id to replicas
+        self.replicate_to_successors(new_path, contents, lamport_ts=ts, origin_node_id=self.node_id)
+        return True
+
+    # store a new file (need the old path the store it in the right place and get the key)
+    def store_replica(self, path: str, contents:str, lamport_ts: optional[int] = None, origin_node_id: optional[int] = None):
         # iintegrate it into our lamport clock
         if lamport_ts is not None:
             self.bump_lamport(lamport_ts)
 
-        key, new_path = self._store(path, contents)
+        key, new_path = self.store(path, contents)
+        self.replicas.append(key)
 
         # Conflict resolution: prefer higher lamport; if tie, prefer lower origin node ID
         existing_ts = self.lamport_map.get(int(key), None)
@@ -97,25 +159,11 @@ class DHTNode(ChordNodeBase):
         self.log(f"Stored replica with key '{key}', path '{new_path}' (lamport={incoming_ts}, origin={incoming_origin})", 1)
         return True
 
-    # store a key that actually belongs to us (i.e., not a replica) from a remote destination
-    def store_primary(self, path: str, contents:str):
-        key,new_path = self._store(path, contents)
-
-        # advance our lamport clock for a local write
-        ts = self.bump_lamport()
-        self.lamport_map[int(key)] = ts
-        self.log(f"Stored primary key '{key}' with path '{new_path}' (lamport={ts})", 1)
-
-        # propagate lamport ts and our node id to replicas
-        self._replicate_to_successors(new_path, contents, lamport_ts=ts, origin_node_id=self.node_id)
-        return True
-
-        # create replicas of data on the appropriate number of successors
-    def _replicate_to_successors(self, path: str, contents:str, lamport_ts: int = None, origin_node_id: int = None) -> None:
-        replicas_needed = self.REPLICATION_FACTOR - 1
-        if replicas_needed <= 0:
-            return
-
+    
+    # create replicas of data on the appropriate number of successors
+    # TODO: replace with successor list
+    def replicate_to_successors(self, path: str, contents:str, lamport_ts: optional[int] = None, origin_node_id: optional[int] = None) -> None:
+        replicas_needed = self.r - 1
         seen = set()
         current_id = self.successor()
 
@@ -126,26 +174,28 @@ class DHTNode(ChordNodeBase):
 
             succ_entry = self.id_to_chordnode_map[current_id]
             try:
-                # propagate lamport timestamp and origin node id if available
-                if lamport_ts is None and origin_node_id is None:
-                    succ_entry.proxy.store_replica(path, contents)
-                else:
-                    # first try to call with both lamport and origin
-                    tried = False
-                    try:
-                        succ_entry.proxy.store_replica(path, contents, int(lamport_ts) if lamport_ts is not None else None, int(origin_node_id) if origin_node_id is not None else None) # type: ignore
-                        tried = True
-                    except TypeError:
-                        # remote method may not accept 4 args; try with lamport only
-                        pass
+                # for now i don't think we need backwards compatibility with the old store_replica() definition
+                succ_entry.proxy.store_replica(path, contents, lamport_ts, origin_node_id)
+                # # propagate lamport timestamp and origin node id if available
+                # if lamport_ts is None and origin_node_id is None:
+                #     succ_entry.proxy.store_replica(path, contents)
+                # else:
+                #     # first try to call with both lamport and origin
+                #     tried = False
+                #     try:
+                #         succ_entry.proxy.store_replica(path, contents, int(lamport_ts) if lamport_ts is not None else None, int(origin_node_id) if origin_node_id is not None else None) # type: ignore
+                #         tried = True
+                #     except TypeError:
+                #         # remote method may not accept 4 args; try with lamport only
+                #         pass
 
-                    if not tried:
-                        try:
-                            succ_entry.proxy.store_replica(path, contents, int(lamport_ts) if lamport_ts is not None else None) # type: ignore
-                            tried = True
-                        except TypeError:
-                            # fall back to old call
-                            succ_entry.proxy.store_replica(path, contents)
+                #     if not tried:
+                #         try:
+                #             succ_entry.proxy.store_replica(path, contents, int(lamport_ts) if lamport_ts is not None else None) # type: ignore
+                #             tried = True
+                #         except TypeError:
+                #             # fall back to old call
+                #             succ_entry.proxy.store_replica(path, contents)
 
                 self.log(f"Replicated path '{path}' to node {current_id} (lamport={lamport_ts}, origin={origin_node_id})", 1)
 
@@ -159,113 +209,118 @@ class DHTNode(ChordNodeBase):
                 self.log(f"Error replicating path '{path}' to {current_id}: {e}", 1)
                 break
 
-    def put_primary(self, path: str, contents:str):
-        return self.store_primary(path, contents)
+    # ========== getting chord keys ========== #
+
+    # retrieve the contents of a file from your or someone else's storage
+    def get(self, path: str) -> optional[str]:
+        key_id = hashing.get_key_id(get_base_path(path), self.m)
+        self.log(f"Getting path '{path}' with ID {key_id}", 1)
+
+        # we check no matter the circumstances; you never know where replicas might end up or
+        # what could be leftover in our cache..
+        if (path in self.cache):
+            self.log(f"get() interrupted; path {path} was found directly in our cache!", 2)
+            self.fetch_from_cache([path], overwrite_existing=False)  # this will put the key_id into our data store, so we always pass the next 'if'
+        if (key_id in self.data_store):
+            self.log(f"get() interrupted; key {key_id} was found directly in our data_store. returning...", 1)
+            contents = self.get_from_local(key_id, update_cache=True)
+            if contents is not None: 
+                return contents
+            else:
+                self.log(f"Key {key_id} was in our data_store, but the file could not be retrieved from local...", 0)
+                # continue on to see if any replicas are available...
+
+        # Find primary
+        succ = self.find_successor(key_id)
+        succ_id = hashing.get_node_id(succ.ip, succ.port, self.m)
+        self.add_node_to_map(SockAddr(succ.ip, succ.port))
+
+        # Case 1 — this node is the primary
+        if succ_id == self.node_id:
+            self.log(f"Key was not found here despite being the primary node..", 1)
+            # return self.get_from_local(key_id, update_cache=True)
+        else:
+            # Case 2 — attempt to read from successor node
+            try:
+                contents:optional[str] = self.id_to_chordnode_map[succ_id].proxy.get(path) # type: ignore
+                if contents is not None:
+                    return contents
+                else:
+                    self.log(f"Key was not found on primary node {succ_id}..", 1)
+            except FIVE_HORSEMEN_OF_CONN_ERRORS as e:
+                self.log(f"Primary node {succ_id} unreachable: {e}", 1)
+
+        # Case 3 — fallback to replicas
+        self.log(f"Falling back to replicas for key {key_id}...", 1)
+
+        tried = set([succ_id, self.node_id])
+        current_id = succ_id
+
+        for _ in range(self.r - 1):
+            # Find next successor
+            try:
+                # find the node immediately after the one who didn't have the key
+                next_info = self.find_successor(current_id)
+                # next_info = self.id_to_chordnode_map[current_id].proxy.get_successor_node()
+                # next_id = self.add_node_from_dict(next_info)
+                next_id = self.add_node_to_map(next_info)
+            except FIVE_HORSEMEN_OF_CONN_ERRORS:
+                self.log(f"Unable to reach successor of {current_id}", 1)
+                return None
+
+            # Loop detection / exhaustion
+            if next_id is None or next_id in tried:
+                self.log(f"No replicas left to try for key {key_id}", 1)
+                return None
+
+            tried.add(next_id)
+
+            # Try reading from replica
+            try:
+                # if next_id == self.node_id:
+                #     val = self.get_from_local(key_id, update_cache=True)
+                # else:
+                val:optional[str] = self.id_to_chordnode_map[next_id].proxy.get(path)  
+
+                if val is not None:
+                    self.log(f"Replica for key {key_id} found at node {next_id}", 1)
+                    return val
+            except FIVE_HORSEMEN_OF_CONN_ERRORS:
+                self.log(f"Replica node {next_id} unreachable; checking next...", 1)
+
+            current_id = next_id
+
 
     # retrieve the value of a key from your local storage
     def get_from_local(self, key:int, update_cache:bool=False) -> optional[str]:
         if key in self.data_store:
             path = self.data_store[key]
+            replica_str = "replica" if key in self.replicas else "primary"
+
             if (path in self.cache):
-                self.log(f"Got cached path {path}!", 1)
+                self.log(f"Got cached {replica_str} path {path}!", 1)
                 return self.cache[path]  # saves us a trip to disk!
+            
             value = fget(path)
-            self.log(f"Retrieved path '{path}' with contents of length '{len(value)}'. {(" updating cache..." if update_cache else "")}", 1)
+            self.log(f"Retrieved {replica_str} path '{path}' with contents of length '{len(value)}'. {(" updating cache..." if update_cache else "")}", 1)
+
             if update_cache:
                 self.move_to_cache([path], copy=True)  # cache this, it's a recent access
             return value
         else:
-            self.log(f"Key '{key}' not found in primary store", 1)
+            self.log(f"Key '{key}' not found in primary store...", 1)
             return None
+
+    # ========== file system interfacing ========== #
 
     # load in the contents of a given path, trim it, and call put()
     # NOTE: THIS SHOULD NOT BE CALLED BY ANYBODY BUT MAIN. This function
     # performs special handling on the filename, as it is presumed to be
     # from outside the chord filesystem (shared_dir/CHORD_ROOT/)
     def put_external_path(self, path_not_trimmed: str) -> bool:
-        # TODO: allow more than just the basename
         path = convert_non_chord_path(path_not_trimmed)
         contents = fget(path_not_trimmed, allow_invalid_path=False)
         return self.put(path, contents)
-    
-    # place contents of a file into either your own primary storage, or locate the 
-    # successor to the file key and rpc them the filename and contents
-    def put(self, path:str, contents:str) -> bool:
-        key_id = hashing.get_key_id(path, self.m)
-        self.log(f"Putting path '{path}' with ID {key_id}", 1)
-
-        succ = self.find_successor(key_id)
-        succ_id = hashing.get_node_id(succ.ip, succ.port, self.m)
-        self.add_node_to_map(SockAddr(succ.ip, succ.port))
-
-        if succ_id == self.node_id:
-            return self.put_primary(path, contents)
-        else:
-            try:
-                # find successor returns the node responsible for the key, so we can call put_primary()
-                return self.id_to_chordnode_map[succ_id].proxy.put_primary(path, contents) # type: ignore
-            except Exception as e:
-                self.log(f"Error in put RPC to node {succ_id}: {e}", 1)
-                return False
-
-    # retrieve the contents of a file from your or someone else's storage
-def get(self, path: str) -> optional[str]:
-    key_id = hashing.get_key_id(get_base_path(path), self.m)
-    self.log(f"Getting path '{path}' with ID {key_id}", 1)
-
-    # Find primary
-    succ = self.find_successor(key_id)
-    succ_id = hashing.get_node_id(succ.ip, succ.port, self.m)
-    self.add_node_to_map(SockAddr(succ.ip, succ.port))
-
-    # Case 1 — this node is the primary
-    if succ_id == self.node_id:
-        return self.get_from_local(key_id, update_cache=True)
-
-    # Case 2 — attempt to read from primary
-    try:
-        return self.id_to_chordnode_map[succ_id].proxy.get(path)
-    except FIVE_HORSEMEN_OF_CONN_ERRORS as e:
-        self.log(f"Primary node {succ_id} unreachable: {e}", 1)
-
-    # Case 3 — fallback to replicas
-    self.log(f"Falling back to replicas for key {key_id}...", 1)
-
-    tried = set([succ_id])
-    current_id = succ_id
-
-    while True:
-        # Find next successor
-        try:
-            next_info = self.id_to_chordnode_map[current_id].proxy.get_successor_node()
-            next_id = self.add_node_from_dict(next_info)
-        except FIVE_HORSEMEN_OF_CONN_ERRORS:
-            self.log(f"Unable to reach successor of {current_id}", 1)
-            return None
-
-        # Loop detection / exhaustion
-        if next_id is None or next_id in tried:
-            self.log(f"No replicas left to try for key {key_id}", 1)
-            return None
-
-        tried.add(next_id)
-
-        # Try reading from replica
-        try:
-            if next_id == self.node_id:
-                val = self.get_from_local(key_id, update_cache=True)
-            else:
-                val = self.id_to_chordnode_map[next_id].proxy.get(path)
-
-            if val is not None:
-                self.log(f"Replica for key {key_id} found at node {next_id}", 1)
-                return val
-        except FIVE_HORSEMEN_OF_CONN_ERRORS:
-            self.log(f"Replica node {next_id} unreachable; checking next...", 1)
-
-        current_id = next_id
-
-
 
     # called via RPC with a list of path, contents to store in our data_store.
     # paths should be "base" paths (i.e., without the "CHORD_ROOT" prefix), however,
@@ -318,40 +373,51 @@ def get(self, path: str) -> optional[str]:
                     self.move_to_cache([path], copy=False)
                 
 
-    def reset_data_store(self):
-        for path in glob(self.data_dir):
-            if os.path.isfile(path):
-                self.log(f"Found file {path}... total {len(self.data_store)} files", 1)
-                self.put(get_base_path(path), fget(path))
-        for path in glob(self.data_dir):
-            if os.path.isfile(path):
-                # idk if we really need to bother locking here?
-                if path_to_key(path, self.m) not in self.data_store:
-                    # after 'put'-ing all of our files, we remove any files that did
-                    # not end up in our data_store (i.e., they belonged to somebody else)
-                    self.move_to_cache([path], copy=False)
-                    self.log(f"Moved file '{path}' into cache since it was not in our data_store", 1)
+    # return dict of path,contents to successor containing files it is responsible for.
+    def get_files_for_succ(self, pred_id) -> dict[str,str]:
+        keys = []
+        if (not self.can_reach_id(pred_id)):
+            self.log(f"get_files_for_succ couldn't reach {pred_id}...", 2)
+            return {}
+        
+        for key,path in self.data_store.items():
+            self.log(f"Checking path {path}...", 3)
+            # if the file is not this node's problem...
+            # we can't just check if the file belongs to the successor, because it may very well not.
+            # it may belong to our predecessor, even, so we need to move it, even if it is not for the successor.
+            # they'll get passed around to the right place eventually.
+            if not is_file_my_problem(key,self.node_id,pred_id) and key not in self.replicas:
+                keys.append(key)
 
+        files:dict[str,str] = self.load_local_files_batch(keys)
+        self.log(f"Got files {files.keys()} for ID {self.successor()}", 2)
+        
+        return files
+
+    # ========== cache management ========== #
 
     # save files from local into cache. this is used moreso for fault-tolerance than performance
     def move_to_cache(self, files:list[str], copy:bool=True) -> None:
-        # self.sync_data_store()
         for f in files:
             f = get_base_path(f)
             f = f"{self.data_dir}/{f}"  # we don't know if this is included or not cause my code kinda stinks rn
             key = path_to_key(f, self.m)
 
             if (not os.path.isdir(f)):
-                # move_func = shutil.copy if copy else shutil.move
-                # move_func(f, cache_path)
-                # self.cache_store[key] = cache_path
                 self.cache[get_base_path(f)] = fget(f)
                 if not copy:
                     os.remove(f)
                 with self.lock:
                     if key in self.data_store and not copy: 
                         del self.data_store[key]
+                        # we actually don't need to remove the key from self.replicas, because it isn't used
+                        # to determine if files exist, it is just a list of files that aren't ours.
+                        # if we fetch from cache later, it'll be hard otherwise to tell if a file used to
+                        # be a replica. so we just leave the self.replicas list unchanged.
 
+    # put given filename(s) from cache back into data_store, and remove from cache.
+    # will recreate actual file in directory if needed. if the file belongs to somebody
+    # else, it'll get whisked away soon after this, and land back in our cache again.
     def fetch_from_cache(self, files:list[str], overwrite_existing:bool=False) -> None:
         self.sync_data_store()  # check for any new files, since we use data_store as point of reference
         for f in files:
@@ -372,43 +438,13 @@ def get(self, path: str) -> optional[str]:
             else:
                 self.log(f"Couldn't fetch path {f}, it is no longer in the cache...", 0)
 
-    # def clear_data_dir(self) -> None:
-    #     for f in glob(f"{self.data_dir}/*"):
-    #         if (not os.path.isdir(f)):
-    #             os.remove(f)
-
-    # return dict of path,contents to successor containing files it is responsible for.
-    def get_files_for_succ(self, pred_id) -> dict[str,str]:
-        keys = []
-        if (not self.can_reach_id(pred_id)):
-            self.log(f"get_files_for_succ couldn't reach {pred_id}...", 2)
-            return {}
-        
-        for key,path in self.data_store.items():
-            self.log(f"Checking path {path}...", 3)
-            # if the file is not this node's problem...
-            # we can't just check if the file belongs to the successor, because it may very well not.
-            # it may belong to our predecessor, even, so we need to move it, even if it is not for the successor.
-            # they'll get passed around to the right place eventually.
-            if not is_file_my_problem(key,self.node_id,pred_id):
-                keys.append(key)
-
-        files:dict[str,str] = self.load_local_files_batch(keys)
-        self.log(f"Got files {files.keys()} for ID {self.successor()}", 2)
-        
-        return files
+    # ========== chord_base overrides ========== #
 
     # add logic to pull files from predecessor and push to successor
     def stabilize(self) -> None:
         super().stabilize()
         self.sync_data_store()
         # FIXME: REPLICATION/MODIFIED FILES ARE NOT HANDLED YET!!
-        # pull files/keys from predecessor
-        # if (self.can_reach_id(self.predecessor())):
-        #     print(f"Tring to add files...")
-        #     files_to_add = self.id_to_chordnode_map[self.predecessor()].proxy.move_files_to_succ(self.node_id)
-        #     self.log(f"Got {len(files_to_add.keys())} files from predecessor {self.predecessor()}, adding...", 1)
-        #     self.absorb_files(files_to_add)
         # push files/keys to successor
         if (self.can_reach_id(self.successor())):
             self.log(f"Trying to push files...",3)
@@ -423,6 +459,7 @@ def get(self, path: str) -> optional[str]:
                 except FIVE_HORSEMEN_OF_CONN_ERRORS:  # on connection error, return all keys from cache
                     failed_paths:list[str] = list(files_to_move.keys())
                 self.fetch_from_cache(failed_paths)  # return files that couldn't be transferred back into local storage
+        # TODO: ENSURE THAT ALL SUCCESSORS ON LIST (IF r > 0) HAVE REPLICAS, IDEALLY NOT BY RE-SENDING THE FILE EVERY STABILIZE 
 
 
     def leave(self):
@@ -430,8 +467,9 @@ def get(self, path: str) -> optional[str]:
         if (self.can_reach_id(self.successor())):
             # hand all files over to successor
             self.sync_data_store()
-            keys = list(self.data_store.keys())
+            keys = [k for k in self.data_store.keys() if k not in self.replicas]  # push only the files we own... owners of other files will manage their own replicas
             files_to_move = self.load_local_files_batch(keys)
+
             if len(files_to_move):
                 self.log(f"Leaving, pushing {len(files_to_move)} files to successor {self.successor()}...",0)
 
@@ -447,14 +485,16 @@ def get(self, path: str) -> optional[str]:
                 self.log(f"Kept {len(failed_paths)} files in local.", 0)
         super().leave()
             
+    # ========== DHT helpers and convenience ========== #
 
     # put all files from cache back into local (no overwrite)
     def restore(self) -> None:
         self.fetch_from_cache(list(self.cache.keys()), overwrite_existing=False)
 
+
     def print_data_store(self) -> str:
         s = ""
         for key,path in self.data_store.items():
-            s += f"{key}: {path}" + (" (replica)" if not is_file_my_problem(key,self.node_id,self.predecessor()) else "") + "\n"
+            s += f"{key}: {path}" + (" (replica)" if key in self.replicas else "") + "\n"
         s += f"Cache size = {len(self.cache)}\n"
         return s

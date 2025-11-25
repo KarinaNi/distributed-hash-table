@@ -207,10 +207,14 @@ Examples:
     init_action = parser.add_mutually_exclusive_group(required=True)
     init_action.add_argument('--join', nargs=2, metavar=('IP', 'PORT'),
                        help='Join existing network via IP:PORT')
-    init_action.add_argument("--create", type=int, metavar='m', help="Create a new ring given a value of m", dest='m')
+    init_action.add_argument("--create", nargs=2, metavar=('m', 'r'), help="Create a new ring given a value of m and r")
 
     args = parser.parse_args()
-    
+
+    if args.create:
+        setattr(args, 'm', args.create[0])
+        setattr(args, 'r', args.create[1])
+
     print("="*60)
     print("Chord DHT Node")
     print("="*60)
@@ -221,7 +225,7 @@ Examples:
     # Create node
     try:
         # Use the DHT-specific node implementation
-        node = DHTNode(args.ip, args.port, args.m, args.verbose)
+        node = DHTNode(args.ip, args.port, args.verbose)
         runner = ChordNodeRunner(node, args.stabilize_interval)
         
         # Create ring or join network
@@ -236,7 +240,7 @@ Examples:
             print("Join completed.")
         else:
             print("\nCreating new ring...")
-            node.create(int(args.m), -1)  # unused value for r
+            node.create(int(args.m), int(args.r))  # unused value for r
             print("Ring created.")
         
         # Start periodic stabilization
@@ -266,7 +270,7 @@ Examples:
                     events = sel.select(timeout=1.0)
                     for key, mask in events:
                         if key.fileobj == sys.stdin:
-                            c = key.fileobj.read(1)
+                            c = key.fileobj.read(1) # type: ignore
                             if c == '\n':
                                 cmd_str = key.data.msg
                                 key.data.msg = ""
