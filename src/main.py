@@ -72,7 +72,13 @@ def print_status(node):
     print(f"\nKnown Nodes: {len(node.id_to_chordnode_map)}")
     for node_id, entry in node.id_to_chordnode_map.items():
         print(f"  ID {node_id}: {entry.addr.ip}:{entry.addr.port}")
-    print(f"Files:")
+        # Show successor list (helpful for debugging replication / successor behavior)
+        try:
+            print(f"Successor List: {node.successor_list}")
+        except Exception:
+            pass
+
+        print(f"Files:")
     print(node.print_data_store())
     print("="*60 + "\n")
 
@@ -207,13 +213,12 @@ Examples:
     init_action = parser.add_mutually_exclusive_group(required=True)
     init_action.add_argument('--join', nargs=2, metavar=('IP', 'PORT'),
                        help='Join existing network via IP:PORT')
-    init_action.add_argument("--create", nargs=2, metavar=('m', 'r'), help="Create a new ring given a value of m and r")
+    init_action.add_argument("--create", type=int, metavar='m', help="Create a new ring given a value of m")
 
     args = parser.parse_args()
 
     if args.create:
-        setattr(args, 'm', args.create[0])
-        setattr(args, 'r', args.create[1])
+        setattr(args, 'm', args.create)
 
     print("="*60)
     print("Chord DHT Node")
@@ -240,7 +245,7 @@ Examples:
             print("Join completed.")
         else:
             print("\nCreating new ring...")
-            node.create(int(args.m), int(args.r))  # unused value for r
+            node.create(int(args.m), node.r)  # r comes from node's default (2)
             print("Ring created.")
         
         # Start periodic stabilization

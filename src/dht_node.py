@@ -52,22 +52,31 @@ class DHTNode(ChordNodeBase):
 
     # place contents of a file into either your own primary storage, or locate the 
     # successor to the file key and rpc them the filename and contents
-    def put(self, path:str, contents:str) -> bool:
+
+    def put(self, path: str, contents: str) -> bool:
         key_id = hashing.get_key_id(path, self.m)
         self.log(f"Putting path '{path}' with ID {key_id}", 1)
 
         succ = self.find_successor(key_id)
         succ_id = self.add_node_to_map(SockAddr(succ.ip, succ.port))
-        
+
         if succ_id == self.node_id:
+            # We are the responsible node: store as primary (and replicate inside put_primary)
             return self.put_primary(path, contents)
         else:
             try:
-                # find successor returns the node responsible for the key, so we can call put_primary()
-                return self.id_to_chordnode_map[succ_id].proxy.put_primary(path, contents) # type: ignore
-            except Exception as e:
+                # find_successor returns the node responsible for the key, so we can call put_primary()
+                return self.id_to_chordnode_map[succ_id].proxy.put_primary(path, contents)  # type: ignore
+            except FIVE_HORSEMEN_OF_CONN_ERRORS as e:
                 self.log(f"Error in put RPC to node {succ_id}: {e}", 1)
-                return False
+                # Fallback: store locally so we don't lose the file
+                self.log(
+                    f"Falling back to local put_primary for '{path}' "
+                    f"(key {key_id}) due to RPC failure",
+                    1
+                )
+                return self.put_primary(path, contents)
+
 
     def put_primary(self, path: str, contents:str):
         return self.store_primary(path, contents)
@@ -113,101 +122,84 @@ class DHTNode(ChordNodeBase):
         # propagate lamport ts and our node id to replicas
         self.replicate_to_successors(new_path, contents, lamport_ts=ts, origin_node_id=self.node_id)
         return True
+    def store_replica(self, path: str, contents: str, lamport_ts: int, origin_node_id: int) -> bool:
+        """
+        Store a replica of a file locally.
 
-    # store a new file (need the old path the store it in the right place and get the key)
-    def store_replica(self, path: str, contents:str, lamport_ts: optional[int] = None, origin_node_id: optional[int] = None):
-        # iintegrate it into our lamport clock
-        if lamport_ts is not None:
-            self.bump_lamport(lamport_ts)
-
+        Called remotely via XML-RPC from other nodes' replicate_to_successors().
+        """
         key, new_path = self.store(path, contents)
-        self.replicas.append(key)
 
-        # Conflict resolution: prefer higher lamport; if tie, prefer lower origin node ID
-        existing_ts = self.lamport_map.get(int(key), None)
-        incoming_ts = int(lamport_ts) if lamport_ts is not None else self.get_lamport()
-        incoming_origin = origin_node_id
+        # mark as replica
+        if key not in self.replicas:
+            self.replicas.append(key)
 
-        if existing_ts is not None:
-            if existing_ts > incoming_ts:
-                # Our local copy is newer; ignore incoming replica
-                self.log(f"Ignored older replica for key {key} (incoming {incoming_ts}, local {existing_ts})", 2)
-                return True
-            elif existing_ts == incoming_ts:
-                # Tie-breaker: prefer lower origin node ID
-                if incoming_origin is None:
-                    # No origin info: conservatively accept incoming
-                    chosen = 'incoming'
-                else:
-                    if int(incoming_origin) < int(self.node_id):
-                        chosen = 'incoming'
-                    else:
-                        chosen = 'local'
+        # record lamport timestamp (we trust the primary's lamport here)
+        self.lamport_map[int(key)] = lamport_ts
 
-                if chosen == 'local':
-                    self.log(f"Tie on lamport ({incoming_ts}) for key {key}: keeping local (node {self.node_id}) over incoming (node {incoming_origin})", 2)
-                    return True
-
-        # accept and record lamport and origin
-        self.lamport_map[int(key)] = incoming_ts
-        # record origin id optionally (not strictly necessary but helpful)
-        try:
-            self.lamport_map.setdefault('_origin_map', {})[int(key)] = incoming_origin
-        except Exception:
-            pass
-
-        self.log(f"Stored replica with key '{key}', path '{new_path}' (lamport={incoming_ts}, origin={incoming_origin})", 1)
+        self.log(
+            f"Stored replica with key '{key}', path '{new_path}' "
+            f"(lamport={lamport_ts}, origin={origin_node_id})",
+            1,
+        )
         return True
 
-    
-    # create replicas of data on the appropriate number of successors
-    # TODO: replace with successor list
-    def replicate_to_successors(self, path: str, contents:str, lamport_ts: optional[int] = None, origin_node_id: optional[int] = None) -> None:
-        replicas_needed = self.r - 1
-        seen = set()
-        current_id = self.successor()
+    # store a new file (need the old path the store it in the right place and get the key)
+    def replicate_to_successors(self, path: str, contents: str, lamport_ts: int, origin_node_id: int) -> None:
+        """
+        Replicate file `path` to up to (r-1) successors from our successor_list.
+        Assumes we (self) are the primary for this key.
+        """
+        # Get our successor list
+        succ_ids = self.get_successor_list()  # e.g. [succ1, succ2, ...]
+        if not succ_ids:
+            self.log("replicate_to_successors: no successors available", 1)
+            return
 
-        while replicas_needed > 0 and self.can_reach_id(current_id):
-            if current_id in seen:
-                break
-            seen.add(current_id)
+        # We want r-1 replicas, and we skip the first entry if that is *ourself*
+        # depending on how you define successor_list. If successor_list never
+        # includes self, just take the first (r-1) entries.
+        max_replicas = max(0, self.r - 1)
 
-            succ_entry = self.id_to_chordnode_map[current_id]
+        # Defensive slice so we don't overrun the list
+        candidates = succ_ids[:max_replicas]
+
+        for sid in candidates:
+            if sid < 0:
+                continue
+
+            # Make sure we have or can build a proxy for this node ID
+            if sid not in self.id_to_chordnode_map:
+                try:
+                    # If you have an address map, use it here. If not, skip.
+                    addr = self.id_to_address_map.get(sid)  # adjust name if needed
+                    if not addr:
+                        self.log(f"replicate_to_successors: no address for {sid}", 1)
+                        continue
+
+                    # Build and store the proxy
+                    proxy = self._create_proxy(addr)  # or whatever helper you use
+                    self.id_to_chordnode_map[sid] = proxy
+
+                except Exception as e:
+                    self.log(f"replicate_to_successors: failed to build proxy to {sid}: {e}", 1)
+                    continue
+
+            proxy = self.id_to_chordnode_map[sid].proxy
+
             try:
-                # for now i don't think we need backwards compatibility with the old store_replica() definition
-                succ_entry.proxy.store_replica(path, contents, lamport_ts, origin_node_id)
-                # # propagate lamport timestamp and origin node id if available
-                # if lamport_ts is None and origin_node_id is None:
-                #     succ_entry.proxy.store_replica(path, contents)
-                # else:
-                #     # first try to call with both lamport and origin
-                #     tried = False
-                #     try:
-                #         succ_entry.proxy.store_replica(path, contents, int(lamport_ts) if lamport_ts is not None else None, int(origin_node_id) if origin_node_id is not None else None) # type: ignore
-                #         tried = True
-                #     except TypeError:
-                #         # remote method may not accept 4 args; try with lamport only
-                #         pass
-
-                #     if not tried:
-                #         try:
-                #             succ_entry.proxy.store_replica(path, contents, int(lamport_ts) if lamport_ts is not None else None) # type: ignore
-                #             tried = True
-                #         except TypeError:
-                #             # fall back to old call
-                #             succ_entry.proxy.store_replica(path, contents)
-
-                self.log(f"Replicated path '{path}' to node {current_id} (lamport={lamport_ts}, origin={origin_node_id})", 1)
-
-                # Walk to that node's successor to continue the chain
-                next_dict = succ_entry.proxy.get_successor_node()
-                next_id = self.add_node_from_dict(next_dict)
-                
-                current_id = next_id
-                replicas_needed -= 1
+                proxy.store_replica(path, contents, lamport_ts, origin_node_id)
+                self.log(
+                    f"Replicated path '{path}' to node {sid} "
+                    f"(lamport={lamport_ts}, origin={origin_node_id})",
+                    1
+                )
             except Exception as e:
-                self.log(f"Error replicating path '{path}' to {current_id}: {e}", 1)
-                break
+                self.log(
+                    f"Error replicating path '{path}' to {sid}: {e}",
+                    1
+                )
+
 
     # ========== getting chord keys ========== #
 

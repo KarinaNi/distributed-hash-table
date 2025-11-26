@@ -32,9 +32,12 @@ class ChordNodeBase:
         # optional map to keep per-key lamport timestamps when needed
         self.lamport_map: dict = {}
 
+        print(f"[DEBUG] Creating RPC server on {ip}:{port}...")
         self.server = rpc_serv((ip, port), requestHandler=chord_rpc.RequestHandler, bind_and_activate=True, allow_none=True, logRequests=False)
+        print(f"[DEBUG] RPC server created, starting thread...")
         self.rpc_thread = threading.Thread(target=self.serve_rpc_stuff)
         self.rpc_thread.start()
+        print(f"[DEBUG] RPC thread started.")
         self.proxy_lock = Lock()  # this should probably be per-proxy?
 
         self.log(f"Created new node with ID = {self.node_id}, and started server on {ip}:{port}", 0)
@@ -44,12 +47,16 @@ class ChordNodeBase:
 
     def setup(self):
         # init finger table
+        print(f"[DEBUG] setup() called, initializing finger table...")
         for i in range(0, self.m + 1):
             self.finger_table[i] = -1  # Finger entries
         self.max_id = pow(2,self.m)-1
+        print(f"[DEBUG] Computing node ID for {self.addr.ip}:{self.addr.port} with m={self.m}...")
         self.node_id = hashing.get_node_id(self.addr.ip, self.addr.port, self.m)
+        print(f"[DEBUG] Node ID computed: {self.node_id}")
         self.successor_list = self.r*[-1]
         self.active = True
+        print(f"[DEBUG] setup() complete, node is now active.")  # Now RPC server can respond to requests
 
     # shut down server and join server thread
     def close(self):
@@ -518,13 +525,21 @@ class ChordNodeBase:
 
     # status ping, returns info about self and network
     def rpc_ping(self) -> dict:
-        if (self.active):
-            return {"ip": self.addr.ip,
+        """
+        Simple liveness + metadata check used by tests and other nodes.
+        """
+        if self.active:
+            return {
+                "ip": self.addr.ip,
                 "port": self.addr.port,
                 "m": self.m,
-                "r": self.r}
+                "r": self.r,
+                "id": self.node_id,  # <-- this fixes 'ID: unknown'
+            }
         else:
+            # When inactive, return empty dict so callers know it's not live
             return {}
+
         
     # format find_successor return value as dict for RPC
     def find_successor_rpc(self, node_id) -> dict:
