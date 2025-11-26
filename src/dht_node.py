@@ -124,25 +124,77 @@ class DHTNode(ChordNodeBase):
         return True
     def store_replica(self, path: str, contents: str, lamport_ts: int, origin_node_id: int) -> bool:
         """
-        Store a replica of a file locally.
+        Store a replica of a file locally, resolving conflicts with Lamport timestamps.
 
-        Called remotely via XML-RPC from other nodes' replicate_to_successors().
+        Called via XML-RPC from other nodes' replicate_to_successors().
         """
-        key, new_path = self.store(path, contents)
 
-        # mark as replica
-        if key not in self.replicas:
-            self.replicas.append(key)
+        # Normalize to base path (no CHORD_ROOT)
+        base_path = get_base_path(path)
+        key = hashing.get_key_id(base_path, self.m)
+        key_int = int(key)
 
-        # record lamport timestamp (we trust the primary's lamport here)
-        self.lamport_map[int(key)] = lamport_ts
+        # What do we currently know about this key?
+        current_ts = self.lamport_map.get(key_int, None)
 
-        self.log(
-            f"Stored replica with key '{key}', path '{new_path}' "
-            f"(lamport={lamport_ts}, origin={origin_node_id})",
-            1,
-        )
-        return True
+        # CASE 1: We have no local version yet → always accept
+        if current_ts is None:
+            key2, new_path = self.store(base_path, contents)
+            if key2 not in self.replicas:
+                self.replicas.append(key2)
+            self.lamport_map[key2] = lamport_ts
+            self.log(
+                f"Stored new replica with key '{key2}', path '{new_path}' "
+                f"(lamport={lamport_ts}, origin={origin_node_id})",
+                1,
+            )
+            return True
+
+        # CASE 2: Incoming is strictly newer → overwrite local
+        if lamport_ts > current_ts:
+            key2, new_path = self.store(base_path, contents)
+            if key2 not in self.replicas:
+                self.replicas.append(key2)
+            self.lamport_map[key2] = lamport_ts
+            self.log(
+                f"Overwrote replica for key '{key2}' with newer version "
+                f"(old_ts={current_ts}, new_ts={lamport_ts}, origin={origin_node_id})",
+                1,
+            )
+            return True
+
+        # CASE 3: Incoming is strictly older → ignore
+        if lamport_ts < current_ts:
+            self.log(
+                f"Ignored older replica for key '{key_int}' "
+                f"(local_ts={current_ts}, incoming_ts={lamport_ts}, origin={origin_node_id})",
+                2,
+            )
+            return True
+
+        # CASE 4: lamport_ts == current_ts → tie-break by origin ID
+        # Deterministic rule: higher origin_node_id wins
+        if origin_node_id is not None and origin_node_id > self.node_id:
+            # Accept incoming contents
+            key2, new_path = self.store(base_path, contents)
+            if key2 not in self.replicas:
+                self.replicas.append(key2)
+            self.lamport_map[key2] = lamport_ts
+            self.log(
+                f"Tie on lamport ({lamport_ts}) for key '{key2}'; "
+                f"accepted incoming replica from node {origin_node_id} over local node {self.node_id}",
+                1,
+            )
+            return True
+        else:
+            # Keep local version
+            self.log(
+                f"Tie on lamport ({lamport_ts}) for key '{key_int}'; "
+                f"kept local replica on node {self.node_id} over origin {origin_node_id}",
+                1,
+            )
+            return True
+
 
     # store a new file (need the old path the store it in the right place and get the key)
     def replicate_to_successors(self, path: str, contents: str, lamport_ts: int, origin_node_id: int) -> None:
