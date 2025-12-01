@@ -17,7 +17,9 @@ import types
 # Add src directory to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from node import ChordNode, ChordNode_Entry
+from convenience import *
+from dht_node import DHTNode
+
 import hashing
 
 
@@ -78,7 +80,15 @@ def print_status(node):
         print(f"  [{i}] Finger[{i}]: target={target_id}, node={finger_id} {valid}")
     print(f"\nKnown Nodes: {len(node.id_to_chordnode_map)}")
     for node_id, entry in node.id_to_chordnode_map.items():
-        print(f"  ID {node_id}: {entry.ip}:{entry.port}")
+        print(f"  ID {node_id}: {entry.addr.ip}:{entry.addr.port}")
+        # Show successor list (helpful for debugging replication / successor behavior)
+        try:
+            print(f"Successor List: {node.successor_list}")
+        except Exception:
+            pass
+
+        print(f"Files:")
+    print(node.print_data_store())
     print("="*60 + "\n")
 
 
@@ -100,7 +110,7 @@ def parse_command(cmd_str, node, runner):
                 return
             ip = cmd[1]
             port = int(cmd[2])
-            referral = ChordNode_Entry(ip, port)
+            referral = SockAddr(ip, port)
             print(f"Joining network via {ip}:{port}...")
             node.join(referral)
             print("Join completed. Use 'status' to check.")
@@ -125,6 +135,7 @@ def parse_command(cmd_str, node, runner):
         elif action == "close" or action == "exit" or action == "quit":
             print("Shutting down node...")
             runner.stop()
+            node.leave()
             print("Node closed. Exiting.")
             return "exit"
         
@@ -137,6 +148,27 @@ def parse_command(cmd_str, node, runner):
             succ = node.find_successor(target_id)
             succ_id = hashing.get_node_id(succ.ip, succ.port, node.m)
             print(f"Successor: {succ.ip}:{succ.port} (ID: {succ_id})")
+
+        elif action == "get" or action == "g":
+            if len(cmd) != 2:
+                print(f"Usage: get <filepath>")
+                return
+            fpath = cmd[1]
+            print(f"Getting file '{fpath}'...")
+            contents = node.get(fpath)
+            print(f"Got file with contents:\n{contents}")
+            
+        elif action == "put" or action == "p":
+            if len(cmd) != 2:
+                print(f"Usage: put <filepath>")
+                return
+            fpath = cmd[1]
+            print(f"Putting file '{fpath}'...")
+            node.put_external_path(fpath)
+
+        elif action == "restore":
+            print(f"Restoring cached files...")
+            node.restore()
         
         elif action == "fingers" or action == "ft":
             print("Validating finger table...")
@@ -242,29 +274,36 @@ Examples:
                        help='IP address to bind to (default: 127.0.0.1)')
     parser.add_argument('--port', type=int, required=True,
                        help='Port number to bind to (required)')
-    parser.add_argument('-m', type=int, default=5,
-                       help='Number of bits in identifier space (default: 5)')
-    parser.add_argument('--join', nargs=2, metavar=('IP', 'PORT'),
-                       help='Join existing network via IP:PORT')
-    parser.add_argument('-v', '--verbose', type=int, default=1,
-                       help='Verbosity level: 0=minimal, 1=normal, 2=debug (default: 1)')
+    # parser.add_argument('-m', type=int, default=5,
+    #                    help='Number of bits in identifier space (default: 5)')
+    parser.add_argument('-v', '--verbose', action='count', default=0,
+                       help='Verbosity level: 0=minimal, 1=normal, 2=debug, 3=all (use format -v, -vv, -vvv)')
     parser.add_argument('--stabilize-interval', type=int, default=5,
                        help='Stabilization interval in seconds (default: 5)')
     parser.add_argument('--no-auto-stabilize', action='store_true',
                        help='Disable automatic periodic stabilization')
     
+    init_action = parser.add_mutually_exclusive_group(required=True)
+    init_action.add_argument('--join', nargs=2, metavar=('IP', 'PORT'),
+                       help='Join existing network via IP:PORT')
+    init_action.add_argument("--create", type=int, metavar='m', help="Create a new ring given a value of m")
+
     args = parser.parse_args()
-    
+
+    if args.create:
+        setattr(args, 'm', args.create)
+
     print("="*60)
     print("Chord DHT Node")
     print("="*60)
     print(f"Starting node on {args.ip}:{args.port}")
-    print(f"Identifier space: {2**args.m} (m={args.m})")
+    # print(f"Identifier space: {2**args.m} (m={args.m})")
     print("="*60)
     
     # Create node
     try:
-        node = ChordNode(args.ip, args.port, args.m, args.verbose)
+        # Use the DHT-specific node implementation
+        node = DHTNode(args.ip, args.port, args.verbose)
         runner = ChordNodeRunner(node, args.stabilize_interval)
         
         # Create ring or join network
@@ -272,12 +311,14 @@ Examples:
             join_ip, join_port = args.join
             join_port = int(join_port)
             print(f"\nJoining network via {join_ip}:{join_port}...")
-            referral = ChordNode_Entry(join_ip, join_port)
-            node.join(referral)
+            referral = SockAddr(join_ip, join_port)
+            if not node.join(referral):
+                print(f"Join failed. Aborting...")
+                exit(1)
             print("Join completed.")
         else:
             print("\nCreating new ring...")
-            node.create()
+            node.create(int(args.m), node.r)  # r comes from node's default (2)
             print("Ring created.")
         
         # Start periodic stabilization
@@ -307,7 +348,7 @@ Examples:
                     events = sel.select(timeout=1.0)
                     for key, mask in events:
                         if key.fileobj == sys.stdin:
-                            c = key.fileobj.read(1)
+                            c = key.fileobj.read(1) # type: ignore
                             if c == '\n':
                                 cmd_str = key.data.msg
                                 key.data.msg = ""
