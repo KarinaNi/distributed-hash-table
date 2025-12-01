@@ -7,7 +7,9 @@ A complete implementation of the Chord Distributed Hash Table protocol in Python
 ✅ **Week 1 (Oct 20-26)**: Socket connections via XML-RPC  
 ✅ **Week 2 (Oct 27 - Nov 2)**: Create ring, join, and leave operations  
 ✅ **Week 3 (Nov 3-9)**: Stabilization and successor management with finger tables  
-✅ **Week 4+**: File operations and replica maintenance
+✅ **Week 4 (Nov 10-16)**: Finger tables, building, and efficient lookups  
+✅ **Week 5 (Nov 17-23)**: File operations and replica maintenance  
+✅ **Week 6 (Nov 23-30)**: Churn rate, failure rate, latency, and performance metrics
 
 ## Key Capabilities
 
@@ -17,6 +19,7 @@ A complete implementation of the Chord Distributed Hash Table protocol in Python
 - **Self-Healing**: Automatic stabilization and finger table maintenance
 - **Data Persistence**: Files are automatically transferred when nodes join or leave
 - **Fault Tolerance**: Can retrieve files from replicas if primary node fails
+- **Performance Metrics**: Comprehensive tracking of churn rate, failure rate, latency, and network statistics
 
 ## Project Structure
 
@@ -27,7 +30,10 @@ distributed-hash-table-main/
 │   ├── main.py           # Main entry point for running nodes
 │   ├── chord_rpc.py      # RPC communication utilities
 │   ├── hashing.py        # Hashing functions for node/key IDs
-│   └── finger.py         # Finger table utilities
+│   ├── metrics.py        # Metrics tracking (churn, latency, failures)
+│   ├── finger.py         # Finger table utilities
+│   ├── dht_node.py       # File system-based node implementation
+│   └── chord_base.py     # Base class for Chord nodes
 ├── test_prog/
 │   ├── hash_test.py      # Socket-based hash test program
 │   └── rpc_test.py       # RPC communication test program
@@ -133,6 +139,9 @@ Once a node is running, you can use these commands interactively:
 | `get <key>` | - | Retrieve a file from the DHT |
 | `delete <key>` | `del` | Delete a file from the DHT |
 | `list` | `ls` | List all files stored on this node |
+| `metrics` | `m` | Show comprehensive metrics summary |
+| `churn [seconds]` | `c` | Show churn rate (default: 60s window) |
+| `latency` | `l` | Show latency statistics |
 | `help` | `h` | Show all available commands |
 | `exit` / `quit` / `close` | - | Shutdown node |
 
@@ -239,6 +248,22 @@ chord> leave
 # Node will transfer files to successor and notify neighbors before leaving
 ```
 
+### Scenario 6: Performance Metrics
+
+```bash
+# View comprehensive metrics
+chord> metrics
+
+# View churn rate (last 60 seconds)
+chord> churn
+
+# View churn rate with custom window (last 120 seconds)
+chord> churn 120
+
+# View latency statistics
+chord> latency
+```
+
 ## Architecture
 
 ### Components
@@ -266,6 +291,13 @@ chord> leave
    - SHA-1 based hashing for node/key IDs
    - Consistent hashing implementation
    - Converts IP:port and file keys to IDs
+
+5. **Metrics Tracking** (`src/metrics.py`)
+   - Performance metrics collection
+   - Churn rate calculation (joins/leaves/failures)
+   - Failure rate tracking
+   - Latency statistics (min, max, avg, median)
+   - Thread-safe metrics aggregation
 
 ## Key Features Implemented
 
@@ -296,6 +328,15 @@ chord> leave
 - ✅ Serializable data structures for RPC
 - ✅ Automatic data persistence on topology changes
 
+### Performance Metrics
+- ✅ Churn rate tracking (node joins/leaves/failures per second)
+- ✅ Failure rate tracking (RPC and file operation failures)
+- ✅ Latency statistics for all operations (lookups, RPC calls, file ops, stabilization)
+- ✅ Operation counters (total lookups, RPC calls, stabilizations)
+- ✅ Network state tracking (current/max nodes seen, uptime)
+- ✅ Rolling window statistics (configurable sample window)
+- ✅ Thread-safe metrics collection
+
 ## How It Works
 
 ### Consistent Hashing
@@ -325,6 +366,13 @@ chord> leave
 - When a node leaves: transfers all files to successor
 - Ensures no data loss during topology changes
 
+### Performance Metrics
+- **Churn Rate**: Tracks rate of node joins, leaves, and failures over time windows
+- **Failure Rate**: Monitors RPC call failures and file operation failures
+- **Latency Tracking**: Measures operation times for lookups, RPC calls, file operations, and stabilization
+- **Statistics**: Provides min, max, average, and median latencies for each operation type
+- **Network Monitoring**: Tracks current and maximum nodes seen, uptime, and operation counts
+
 ## Troubleshooting
 
 ### Port Already in Use
@@ -351,6 +399,158 @@ python main.py --port 8084 -m 5
 - Check if replicas exist: `list` command shows replica status
 - Wait for stabilization to complete if node just joined
 
+## Performance Metrics
+
+The Chord DHT includes comprehensive performance metrics tracking to monitor system health and performance.
+
+### Metrics Overview
+
+The metrics system tracks:
+- **Churn Rate**: Rate at which nodes join, leave, or fail (nodes/second)
+- **Failure Rate**: Percentage of failed RPC calls and file operations
+- **Latency**: Operation times for lookups, RPC calls, file operations, and stabilization
+- **Operation Counts**: Total number of lookups, RPC calls, and stabilizations
+- **Network State**: Current and maximum nodes seen, node uptime
+
+### Viewing Metrics
+
+#### Comprehensive Metrics Summary
+
+```bash
+chord> metrics
+```
+
+Displays:
+- Uptime and node count information
+- Operation counts (lookups, RPC calls, stabilizations)
+- Churn rate (joins/leaves/failures per second)
+- Failure rates (RPC and file operations)
+- Latency statistics (min, max, avg, median) for all operations
+
+#### Churn Rate
+
+```bash
+# Default: last 60 seconds
+chord> churn
+
+# Custom time window: last 120 seconds
+chord> churn 120
+```
+
+Shows:
+- Join rate (nodes joining per second)
+- Leave rate (nodes leaving per second)
+- Failure rate (nodes failing per second)
+- Total churn rate
+- Event counts in the time window
+
+#### Latency Statistics
+
+```bash
+chord> latency
+```
+
+Displays latency statistics for:
+- Lookup operations
+- RPC calls
+- Stabilization cycles
+- File operations (put, get, delete)
+
+Each shows: min, max, average, median, and sample count.
+
+### Metrics Details
+
+#### Churn Rate Calculation
+
+Churn rate measures network stability by tracking:
+- **Node Joins**: When nodes successfully join the network
+- **Node Leaves**: When nodes gracefully leave the network
+- **Node Failures**: When nodes fail unexpectedly (detected during stabilization)
+
+The churn rate is calculated over a configurable time window (default: 60 seconds) and shows the rate of change in the network topology.
+
+#### Failure Rate Tracking
+
+Tracks failures for:
+- **RPC Calls**: Failed remote procedure calls between nodes
+- **File Operations**: Failed put, get, or delete operations
+
+Failure rates are calculated as percentages: `(failures / total_attempts) * 100`
+
+#### Latency Statistics
+
+Latency is measured for:
+- **Lookups**: Time to find successor for a given node ID
+- **RPC Calls**: Time for remote procedure calls
+- **File Operations**: Time for put, get, and delete operations
+- **Stabilization**: Time for complete stabilization cycles
+
+Statistics include:
+- **Min**: Fastest operation
+- **Max**: Slowest operation
+- **Average**: Mean operation time
+- **Median**: Middle value of all operations
+- **Count**: Number of samples collected
+
+### Metrics Collection
+
+Metrics are automatically collected during normal operation:
+- All operations are timed and recorded
+- Success/failure status is tracked
+- Node events (join/leave/failure) are logged with timestamps
+- Rolling window maintains recent samples (default: 100 samples per metric)
+
+### RPC Methods for Metrics
+
+Remote nodes can query metrics via RPC:
+- `get_metrics_summary_rpc()` - Get full metrics summary
+- `get_churn_rate_rpc(window_seconds)` - Get churn rate for time window
+- `get_failure_rate_rpc()` - Get failure rate statistics
+- `get_latency_stats_rpc()` - Get latency statistics
+
+### Example Metrics Output
+
+```
+============================================================
+METRICS SUMMARY
+============================================================
+Uptime: 5m 23s
+
+Node Count:
+  Current: 3
+  Max Seen: 3
+
+Operation Counts:
+  Total Lookups: 45
+  Total RPC Calls: 128
+  Total Stabilizations: 12
+
+Churn Rate (last 60s):
+  Join Rate: 0.0167 nodes/sec
+  Leave Rate: 0.0000 nodes/sec
+  Failure Rate: 0.0000 nodes/sec
+  Total Churn: 0.0167 nodes/sec
+  Joins: 1, Leaves: 0, Failures: 0
+
+Failure Rates:
+  RPC Failure Rate: 2.34% (3/128)
+  PUT Failure Rate: 0.00% (0/15)
+  GET Failure Rate: 0.00% (0/12)
+  DELETE Failure Rate: 0.00% (0/5)
+
+Latency Statistics (ms):
+  Lookup:
+    Min: 1.23ms, Max: 15.67ms
+    Avg: 4.56ms, Median: 3.89ms
+    Samples: 45
+  Rpc:
+    Min: 0.89ms, Max: 12.34ms
+    Avg: 3.21ms, Median: 2.78ms
+    Samples: 128
+  ...
+============================================================
+```
+
 ## Development
 
 ### Running Tests
@@ -369,7 +569,9 @@ python test_prog/rpc_test.py --port 8080 -m 5
 - **Week 1**: ✅ Complete - Socket connections established
 - **Week 2**: ✅ Complete - Create, join, leave operations
 - **Week 3**: ✅ Complete - Stabilization and successor management with finger tables
-- **Week 4+**: ✅ Complete - File operations and replica maintenance
+- **Week 4**: ✅ Complete - Finger tables, building, and efficient lookups
+- **Week 5**: ✅ Complete - File operations and replica maintenance
+- **Week 6**: ✅ Complete - Churn rate, failure rate, latency, and performance metrics
 
 ## License
 

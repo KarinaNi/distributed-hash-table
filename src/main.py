@@ -229,6 +229,79 @@ def parse_command(cmd_str, node, runner):
             else:
                 print("  No files stored on this node.")
         
+        elif action == "metrics" or action == "m":
+            summary = node.metrics.get_summary()
+            print("\n" + "="*60)
+            print("METRICS SUMMARY")
+            print("="*60)
+            print(f"Uptime: {summary['uptime_formatted']}")
+            print(f"\nNode Count:")
+            print(f"  Current: {summary['node_count']['current']}")
+            print(f"  Max Seen: {summary['node_count']['max_seen']}")
+            print(f"\nOperation Counts:")
+            print(f"  Total Lookups: {summary['operation_counts']['total_lookups']}")
+            print(f"  Total RPC Calls: {summary['operation_counts']['total_rpc_calls']}")
+            print(f"  Total Stabilizations: {summary['operation_counts']['total_stabilizations']}")
+            
+            # Churn Rate
+            churn = summary['churn_rate']
+            print(f"\nChurn Rate (last {churn['window_seconds']:.0f}s):")
+            print(f"  Join Rate: {churn['join_rate']:.4f} nodes/sec")
+            print(f"  Leave Rate: {churn['leave_rate']:.4f} nodes/sec")
+            print(f"  Failure Rate: {churn['failure_rate']:.4f} nodes/sec")
+            print(f"  Total Churn: {churn['total_churn_rate']:.4f} nodes/sec")
+            print(f"  Joins: {churn['joins_in_window']}, Leaves: {churn['leaves_in_window']}, Failures: {churn['failures_in_window']}")
+            
+            # Failure Rate
+            failures = summary['failure_rate']
+            print(f"\nFailure Rates:")
+            print(f"  RPC Failure Rate: {failures['rpc_failure_rate']:.2f}% ({failures['rpc_failures']}/{failures['rpc_total']})")
+            for op, rate in failures['file_op_failure_rates'].items():
+                total = failures['file_op_successes'][op] + failures['file_op_failures'][op]
+                if total > 0:
+                    print(f"  {op.upper()} Failure Rate: {rate:.2f}% ({failures['file_op_failures'][op]}/{total})")
+            
+            # Latency Stats
+            latencies = summary['latency_stats']
+            print(f"\nLatency Statistics (ms):")
+            for op_name, stats in latencies.items():
+                if stats['count'] > 0:
+                    print(f"  {op_name.replace('_', ' ').title()}:")
+                    print(f"    Min: {stats['min']*1000:.2f}ms, Max: {stats['max']*1000:.2f}ms")
+                    print(f"    Avg: {stats['avg']*1000:.2f}ms, Median: {stats['median']*1000:.2f}ms")
+                    print(f"    Samples: {stats['count']}")
+            print("="*60 + "\n")
+        
+        elif action == "churn" or action == "c":
+            window = 60.0
+            if len(cmd) > 1:
+                try:
+                    window = float(cmd[1])
+                except:
+                    print(f"Invalid window size, using default 60s")
+            churn = node.metrics.get_churn_rate(window)
+            print(f"\nChurn Rate (last {window:.0f} seconds):")
+            print(f"  Join Rate: {churn['join_rate']:.4f} nodes/sec")
+            print(f"  Leave Rate: {churn['leave_rate']:.4f} nodes/sec")
+            print(f"  Failure Rate: {churn['failure_rate']:.4f} nodes/sec")
+            print(f"  Total Churn: {churn['total_churn_rate']:.4f} nodes/sec")
+            print(f"  Events: {churn['joins_in_window']} joins, {churn['leaves_in_window']} leaves, {churn['failures_in_window']} failures\n")
+        
+        elif action == "latency" or action == "l":
+            latencies = node.metrics.get_latency_stats()
+            print("\n" + "="*60)
+            print("LATENCY STATISTICS")
+            print("="*60)
+            for op_name, stats in latencies.items():
+                if stats['count'] > 0:
+                    print(f"\n{op_name.replace('_', ' ').title()}:")
+                    print(f"  Samples: {stats['count']}")
+                    print(f"  Min: {stats['min']*1000:.2f}ms")
+                    print(f"  Max: {stats['max']*1000:.2f}ms")
+                    print(f"  Average: {stats['avg']*1000:.2f}ms")
+                    print(f"  Median: {stats['median']*1000:.2f}ms")
+            print("="*60 + "\n")
+        
         elif action == "help" or action == "h":
             print("\nAvailable Commands:")
             print("  status, s          - Show node status")
@@ -242,6 +315,9 @@ def parse_command(cmd_str, node, runner):
             print("  get <key>          - Retrieve a file from the DHT")
             print("  delete <key>       - Delete a file from the DHT")
             print("  list, ls           - List files stored on this node")
+            print("  metrics, m         - Show comprehensive metrics summary")
+            print("  churn [seconds]    - Show churn rate (default: 60s window)")
+            print("  latency, l         - Show latency statistics")
             print("  close, exit, quit  - Shutdown node")
             print("  help, h            - Show this help")
             print()
