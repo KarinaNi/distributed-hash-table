@@ -36,8 +36,15 @@ class ChordNodeRunner:
                 if self.running:
                     try:
                         self.node.stabilize()
-                        self.node.fix_fingers()
+                        self.node.fix_fingers()  # Incremental update (one finger per call)
                         self.node.check_predecessor()
+                        # Periodically validate finger table (every 5th stabilization)
+                        if hasattr(self, '_stab_count'):
+                            self._stab_count += 1
+                        else:
+                            self._stab_count = 1
+                        if self._stab_count % 5 == 0:
+                            self.node.validate_finger_table()
                     except Exception as e:
                         print(f"[Stabilization Error] {e}")
         
@@ -61,12 +68,14 @@ def print_status(node):
     print(f"Max ID: {node.max_id} (m={node.m})")
     print(f"Predecessor: {node.predecessor()}")
     print(f"Successor: {node.successor()}")
+    print(f"Files stored: {len(node.file_storage)}")
     print(f"\nFinger Table:")
-    for i in range(0, node.m + 1):
-        if i == 0:
-            print(f"  [{i}] Predecessor: {node.finger_table.get(i, -1)}")
-        else:
-            print(f"  [{i}] Finger[{i}]: {node.finger_table.get(i, -1)}")
+    print(f"  [0] Predecessor: {node.finger_table.get(0, -1)}")
+    for i in range(1, node.m + 1):
+        target_id = (node.node_id + pow(2, i-1)) % (node.max_id + 1)
+        finger_id = node.finger_table.get(i, -1)
+        valid = "✓" if (finger_id >= 0 and finger_id in node.id_to_chordnode_map) else "✗"
+        print(f"  [{i}] Finger[{i}]: target={target_id}, node={finger_id} {valid}")
     print(f"\nKnown Nodes: {len(node.id_to_chordnode_map)}")
     for node_id, entry in node.id_to_chordnode_map.items():
         print(f"  ID {node_id}: {entry.ip}:{entry.port}")
@@ -129,6 +138,65 @@ def parse_command(cmd_str, node, runner):
             succ_id = hashing.get_node_id(succ.ip, succ.port, node.m)
             print(f"Successor: {succ.ip}:{succ.port} (ID: {succ_id})")
         
+        elif action == "fingers" or action == "ft":
+            print("Validating finger table...")
+            is_valid = node.validate_finger_table()
+            if is_valid:
+                print("All finger table entries are valid.")
+            else:
+                print("Some finger table entries need repair. Running fix_fingers...")
+                node.fix_fingers(fix_all=True)
+            print_status(node)
+        
+        elif action == "put":
+            if len(cmd) < 3:
+                print("Usage: put <key> <data>")
+                print("Example: put myfile.txt 'Hello, World!'")
+                return
+            key = cmd[1]
+            data = ' '.join(cmd[2:])  # Join remaining args as data
+            print(f"Storing file with key='{key}'...")
+            success = node.put_file(key, data)
+            if success:
+                print(f"File '{key}' stored successfully.")
+            else:
+                print(f"Failed to store file '{key}'.")
+        
+        elif action == "get":
+            if len(cmd) < 2:
+                print("Usage: get <key>")
+                return
+            key = cmd[1]
+            print(f"Retrieving file with key='{key}'...")
+            data = node.get_file(key)
+            if data:
+                print(f"File '{key}': {data}")
+            else:
+                print(f"File '{key}' not found.")
+        
+        elif action == "delete" or action == "del":
+            if len(cmd) < 2:
+                print("Usage: delete <key>")
+                return
+            key = cmd[1]
+            print(f"Deleting file with key='{key}'...")
+            success = node.delete_file(key)
+            if success:
+                print(f"File '{key}' deleted successfully.")
+            else:
+                print(f"Failed to delete file '{key}' (may not exist).")
+        
+        elif action == "list" or action == "ls":
+            print("Files stored on this node:")
+            files = node.list_files()
+            if files:
+                for file_info in files:
+                    replica_str = " [REPLICA]" if file_info.get('is_replica', False) else ""
+                    print(f"  - {file_info['key']} (key_id={file_info['key_id']}){replica_str}")
+                print(f"\nTotal: {len(files)} file(s)")
+            else:
+                print("  No files stored on this node.")
+        
         elif action == "help" or action == "h":
             print("\nAvailable Commands:")
             print("  status, s          - Show node status")
@@ -137,6 +205,11 @@ def parse_command(cmd_str, node, runner):
             print("  stabilize, stab    - Run stabilization manually")
             print("  leave, l            - Leave network gracefully")
             print("  find <node_id>     - Find successor for given ID")
+            print("  fingers, ft        - Validate and display finger table")
+            print("  put <key> <data>   - Store a file in the DHT")
+            print("  get <key>          - Retrieve a file from the DHT")
+            print("  delete <key>       - Delete a file from the DHT")
+            print("  list, ls           - List files stored on this node")
             print("  close, exit, quit  - Shutdown node")
             print("  help, h            - Show this help")
             print()

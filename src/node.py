@@ -3,12 +3,7 @@ from xmlrpc.server import SimpleXMLRPCServer as rpc_serv
 import threading
 import chord_rpc
 from typing import Optional as optional
-<<<<<<< HEAD
-import finger
 import time
-=======
-
->>>>>>> upstream/main
 
 
 class ChordNode_Entry:
@@ -22,16 +17,15 @@ class ChordNode:
     finger_table:dict = {}         # index to ID
     addr:ChordNode_Entry
     node_id:int = -1
-<<<<<<< HEAD
     max_id:int = 0  # 2^m - 1
-=======
->>>>>>> upstream/main
+    next_finger_to_fix:int = 1  # For incremental finger table updates
+    file_storage:dict = {}  # key -> file_data (stored files)
+    replica_count:int = 2  # Number of replicas to maintain (default: 2)
 
     def __init__(self, ip:str, port:int, m:int, verbose:int=0):
         self.addr = ChordNode_Entry(ip, port)
         self.m = m
         self.verbose = verbose
-<<<<<<< HEAD
         self.max_id = pow(2, m) - 1
         self.chord_id = hashing.get_node_id(ip, port, m)
         self.node_id = self.chord_id  # FIX: Set node_id properly
@@ -40,9 +34,11 @@ class ChordNode:
         self.finger_table[0] = -1  # Predecessor
         for i in range(1, m + 1):
             self.finger_table[i] = -1  # Finger entries
-=======
-        self.chord_id = hashing.get_node_id(ip, port, m)
->>>>>>> upstream/main
+        self.next_finger_to_fix = 1  # Start with finger[1] (successor)
+        
+        # Initialize file storage
+        self.file_storage = {}  # key_id -> {'key': str, 'data': bytes/str, 'metadata': dict}
+        self.replica_count = 2  # Number of replicas to maintain
 
         self.server = rpc_serv((ip, port), requestHandler=chord_rpc.RequestHandler, bind_and_activate=True, allow_none=True)
         self.rpc_thread = threading.Thread(target=self.serve_rpc_stuff)
@@ -57,7 +53,6 @@ class ChordNode:
     def log(self, s:str, v:int):
         if self.verbose >= v: print(f"[Node {self.node_id}] {s}")
 
-<<<<<<< HEAD
     # Helper function for circular ID space comparison
     def is_in_range(self, key:int, start:int, end:int, include_end:bool=False) -> bool:
         """Check if key is in (start, end] in circular ID space"""
@@ -76,8 +71,6 @@ class ChordNode:
             else:  # wrap around
                 return key > start or key < end
 
-=======
->>>>>>> upstream/main
     def successor(self):
         return self.finger_table[1]
     def set_successor(self, node_id:int):
@@ -86,7 +79,6 @@ class ChordNode:
         return self.finger_table[0]
     def set_predecessor(self, node_id:int):
         self.finger_table[0] = node_id
-<<<<<<< HEAD
     
     # FIX: Return serializable dict instead of ChordNode_Entry
     def get_predecessor_node(self, requesting_node_id):
@@ -107,14 +99,6 @@ class ChordNode:
     def rm(self, node_id):
         if node_id in self.id_to_chordnode_map:
             del self.id_to_chordnode_map[node_id]
-=======
-    def get_predecessor_node(self):
-        return self.id_to_chordnode_map[self.predecessor()]
-    def get_successor_node(self):
-        return self.id_to_chordnode_map[self.successor()]
-    def rm(self, node_id):
-        del self.id_to_chordnode_map[node_id]
->>>>>>> upstream/main
         for k, v in self.finger_table.items():
             if (v == node_id):
                 self.finger_table[k] = -1  # invalidate entry
@@ -132,7 +116,6 @@ class ChordNode:
                 self.id_to_chordnode_map[node_id] = ChordNode_Entry(node.ip, node.port, proxy)
                 return node_id
             else:
-<<<<<<< HEAD
                 self.log(f"Failed to add proxy with URI = {uri}", 0)
         else:
             self.log(f"Tried to add_node_to_map, but already had ID {node_id} in the map...", 2)  # Changed from 1 to 2
@@ -142,13 +125,6 @@ class ChordNode:
     def add_node_from_dict(self, node_dict:dict) -> int:
         node = ChordNode_Entry(node_dict['ip'], node_dict['port'])
         return self.add_node_to_map(node)
-=======
-                self.log("Failed to add proxy with URI = {uri}", 0)
-        else:
-            self.log(f"Tried to add_node_to_map, but already had ID {node_id} in the map...", 1)
-        return -1
-
->>>>>>> upstream/main
 
     def join(self, referral_node:ChordNode_Entry):
         self.set_predecessor(-1)
@@ -159,7 +135,6 @@ class ChordNode:
             return
         
         self.log(f"Successfully added referral node {node_id} to the RPC map...", 1)
-<<<<<<< HEAD
         try:
             succ_node_dict = self.id_to_chordnode_map[node_id].proxy.get_successor_node(self.node_id)
             succ_node = ChordNode_Entry(succ_node_dict['ip'], succ_node_dict['port'])
@@ -167,6 +142,12 @@ class ChordNode:
             if succ_node_id >= 0:
                 self.set_successor(succ_node_id)
                 self.log(f"Got successor = {self.successor()}", 1)
+                # Populate initial finger table after joining
+                self.log("Populating initial finger table...", 1)
+                self.fix_fingers(fix_all=True)  # Initial population of all fingers
+                
+                # Receive files from predecessor (after stabilization)
+                # This will happen in the next stabilize() call
             else:
                 self.log(f"Failed to add successor node, but join may still work - will retry in stabilize", 0)
                 # Set successor to referral node temporarily - will be corrected in stabilize
@@ -176,18 +157,11 @@ class ChordNode:
             # On error, set successor to referral node as fallback
             if node_id >= 0:
                 self.set_successor(node_id)
-=======
-        succ_node = self.id_to_chordnode_map[node_id].proxy.get_successor_node(self.node_id)
-        succ_node_id = self.add_node_to_map(succ_node)
-        self.set_successor(succ_node_id)
-        self.log(f"Got successor = {self.successor()}", 1)
->>>>>>> upstream/main
     
     # create new ring
     def create(self):
         self.set_predecessor(-1)
         self.set_successor(self.node_id)
-<<<<<<< HEAD
         self.log(f"Created new ring with node ID = {self.node_id}", 0)
     
     # FIX: verify n's immediate successor with error checking and circular logic
@@ -232,6 +206,10 @@ class ChordNode:
         except Exception as e:
             self.log(f"Error in stabilize: {e}", 1)
         
+        # Receive files from predecessor if predecessor changed
+        if self.predecessor() >= 0 and self.predecessor() in self.id_to_chordnode_map:
+            self.receive_files_from_predecessor(self.predecessor())
+        
     def notify(self, n_prime_dict:dict):
         n_prime = ChordNode_Entry(n_prime_dict['ip'], n_prime_dict['port'])
         node_id = self.add_node_to_map(n_prime)
@@ -242,19 +220,45 @@ class ChordNode:
                 self.set_predecessor(node_id)
                 self.log(f"Updated predecessor to {node_id}", 1)
 
-    # FIX: Implement fix_fingers - BUG FIXED
-    def fix_fingers(self):
-        for i in range(1, self.m + 1):
-            finger_id = (self.node_id + pow(2, i-1)) % (self.max_id + 1)
-            try:
-                succ = self.find_successor(finger_id)
-                if succ:
-                    succ_id = hashing.get_node_id(succ.ip, succ.port, self.m)
-                    if succ_id in self.id_to_chordnode_map:
-                        self.finger_table[i] = succ_id
-                        self.log(f"Fixed finger[{i}] = {self.finger_table[i]}", 2)
-            except Exception as e:
-                self.log(f"Error fixing finger[{i}]: {e}", 2)
+    # FIX: Implement fix_fingers with incremental updates for efficiency
+    def fix_fingers(self, fix_all:bool=False):
+        """
+        Update finger table entries.
+        By default, updates one finger per call (incremental) for efficiency.
+        Set fix_all=True to update all fingers at once (used during initial join).
+        """
+        if fix_all:
+            # Update all fingers (used during initial join)
+            for i in range(1, self.m + 1):
+                self._fix_single_finger(i)
+        else:
+            # Incremental update: fix one finger per call
+            i = self.next_finger_to_fix
+            self._fix_single_finger(i)
+            # Move to next finger (wrap around)
+            self.next_finger_to_fix = (i % self.m) + 1
+    
+    def _fix_single_finger(self, i:int):
+        """Fix a single finger table entry at index i"""
+        if i < 1 or i > self.m:
+            return
+        
+        # Calculate finger target: finger[i] points to successor of (node_id + 2^(i-1))
+        finger_id = (self.node_id + pow(2, i-1)) % (self.max_id + 1)
+        
+        try:
+            succ = self.find_successor(finger_id)
+            if succ:
+                succ_id = hashing.get_node_id(succ.ip, succ.port, self.m)
+                if succ_id in self.id_to_chordnode_map:
+                    old_finger = self.finger_table.get(i, -1)
+                    self.finger_table[i] = succ_id
+                    if old_finger != succ_id:
+                        self.log(f"Fixed finger[{i}] = {succ_id} (target: {finger_id})", 2)
+                else:
+                    self.log(f"Warning: finger[{i}] successor {succ_id} not in map", 2)
+        except Exception as e:
+            self.log(f"Error fixing finger[{i}]: {e}", 2)
     
     def check_predecessor(self):
         # FIX: Implement predecessor failure detection
@@ -279,12 +283,24 @@ class ChordNode:
             self.set_predecessor(-1)
 
     def closest_preceeding_node_id(self, node_id) -> int:
-        # FIX: Use circular logic and check finger table properly
+        """
+        Find the closest preceding node to node_id using finger table.
+        Returns the node ID that is closest to but not exceeding node_id.
+        """
+        # First check finger table entries (most efficient)
         for i in range(self.m, 0, -1):  # Start from highest finger
             if self.finger_table[i] >= 0 and self.finger_table[i] in self.id_to_chordnode_map:
                 finger_id = self.finger_table[i]
                 if self.is_in_range(finger_id, self.node_id, node_id):
                     return finger_id
+        
+        # Fallback: check successor if it's in range (finger[1] is successor)
+        if (self.successor() >= 0 and 
+            self.successor() in self.id_to_chordnode_map and
+            self.is_in_range(self.successor(), self.node_id, node_id)):
+            return self.successor()
+        
+        # Default: return self (we are the closest)
         return self.node_id
     
     def find_successor(self, node_id) -> ChordNode_Entry:
@@ -323,8 +339,11 @@ class ChordNode:
         """Gracefully leave the network"""
         self.log("Leaving network...", 0)
         
-        # Transfer files to successor (if file operations are implemented)
-        # This is a placeholder - you'll need to implement file transfer
+        # Transfer files to successor
+        if self.successor() >= 0 and self.successor() in self.id_to_chordnode_map:
+            transferred = self.transfer_files_to_successor()
+            if transferred:
+                self.log(f"Transferred {len(transferred)} files to successor", 0)
         
         # Notify predecessor and successor
         if self.predecessor() >= 0 and self.predecessor() in self.id_to_chordnode_map:
@@ -351,46 +370,421 @@ class ChordNode:
                 self.log(f"Error notifying successor: {e}", 1)
         
         self.log("Left network successfully", 0)
-=======
     
-    # verify n's immediate successor
-    def stabilize(self):
-        assert(self.successor() in self.id_to_chordnode_map)
-        x = self.id_to_chordnode_map[self.successor()].proxy.get_predecessor_node()
-        self.add_node_to_map(x)
-
-        if (x > self.node_id and x < self.successor()):
-            self.set_successor(x)
-
-        self.id_to_chordnode_map[self.successor()].proxy.notify(self.addr)
+    def validate_finger_table(self) -> bool:
+        """
+        Validate finger table entries and repair invalid ones.
+        Returns True if all fingers are valid, False otherwise.
+        """
+        all_valid = True
         
-    def notify(self, n_prime):
-        node_id = self.add_node_to_map(n_prime)
-        if (self.predecessor() < 0 or (node_id < self.node_id and node_id > self.predecessor())):
-            self.set_predecessor(node_id)
-
-    def fix_fingers(self):
-        return
+        for i in range(1, self.m + 1):
+            finger_id = self.finger_table.get(i, -1)
+            
+            # Check if finger entry is valid
+            if finger_id < 0:
+                # Invalid entry, will be fixed in next fix_fingers call
+                continue
+            
+            # Check if finger points to a node that's still in the map
+            if finger_id not in self.id_to_chordnode_map:
+                self.log(f"Finger[{i}] = {finger_id} points to node not in map, invalidating", 1)
+                self.finger_table[i] = -1
+                all_valid = False
+                continue
+            
+            # Check if finger is still the correct successor for its target
+            target_id = (self.node_id + pow(2, i-1)) % (self.max_id + 1)
+            try:
+                correct_succ = self.find_successor(target_id)
+                correct_succ_id = hashing.get_node_id(correct_succ.ip, correct_succ.port, self.m)
+                
+                if finger_id != correct_succ_id:
+                    self.log(f"Finger[{i}] = {finger_id} is incorrect (should be {correct_succ_id}), will fix", 2)
+                    all_valid = False
+            except Exception as e:
+                self.log(f"Error validating finger[{i}]: {e}", 1)
+                all_valid = False
+        
+        return all_valid
     
-    def check_predecessor(self):
-        if (predecessor_has_failed()):
-            self.rm(self.predecessor())  # also resets predecessor to -1
+    def get_finger_table_info(self) -> dict:
+        """
+        Get detailed information about finger table for debugging/display.
+        Returns a dict with finger table entries and their targets.
+        """
+        info = {
+            'predecessor': self.finger_table.get(0, -1),
+            'successor': self.finger_table.get(1, -1),
+            'fingers': {}
+        }
+        
+        for i in range(1, self.m + 1):
+            target_id = (self.node_id + pow(2, i-1)) % (self.max_id + 1)
+            finger_id = self.finger_table.get(i, -1)
+            info['fingers'][i] = {
+                'target': target_id,
+                'node_id': finger_id,
+                'valid': finger_id >= 0 and finger_id in self.id_to_chordnode_map
+            }
+        
+        return info
 
-    def closest_preceeding_node_id(self, node_id) -> int:
-        for i in range(self.m, 1, -1):
-            if (self.finger_table[i]  > self.node_id and self.finger_table[i] > node_id):
-                return self.finger_table[i]
-        return self.node_id
+    # ========== File Operations ==========
     
-    def find_successor(self, node_id) -> ChordNode_Entry:
-        if (node_id >= self.node_id and node_id < self.successor()):  # differs from paper implementation
-            return self.id_to_chordnode_map[self.successor()]
+    def _get_key_hash(self, key: str) -> int:
+        """Hash a file key to get its node ID"""
+        return int(hashing.get_m_bit_hash(key, self.m))
+    
+    def put_file(self, key: str, data: str) -> bool:
+        """
+        Store a file in the DHT.
+        The file is stored on the node responsible for the key's hash,
+        and replicas are stored on R successor nodes.
+        """
+        key_id = self._get_key_hash(key)
+        self.log(f"Putting file with key='{key}' (hash={key_id})", 1)
+        
+        # Find the node responsible for this key
+        try:
+            responsible_node = self.find_successor(key_id)
+            responsible_node_id = hashing.get_node_id(responsible_node.ip, responsible_node.port, self.m)
+            
+            # Store file data
+            file_entry = {
+                'key': key,
+                'data': data,
+                'key_id': key_id,
+                'timestamp': time.time(),
+                'replicas': []
+            }
+            
+            # Store on responsible node
+            if responsible_node_id == self.node_id:
+                # We are responsible
+                self.file_storage[key_id] = file_entry
+                self.log(f"Stored file '{key}' locally (key_id={key_id})", 1)
+            else:
+                # Store on remote node via RPC
+                if responsible_node_id in self.id_to_chordnode_map:
+                    try:
+                        self.id_to_chordnode_map[responsible_node_id].proxy.store_file_rpc(key, data, key_id)
+                        self.log(f"Stored file '{key}' on node {responsible_node_id}", 1)
+                    except Exception as e:
+                        self.log(f"Error storing file on node {responsible_node_id}: {e}", 0)
+                        return False
+                else:
+                    self.log(f"Responsible node {responsible_node_id} not in map", 0)
+                    return False
+            
+            # Create replicas on successor nodes
+            self._create_replicas(key, data, key_id, responsible_node_id)
+            
+            return True
+        except Exception as e:
+            self.log(f"Error in put_file: {e}", 0)
+            return False
+    
+    def _create_replicas(self, key: str, data: str, key_id: int, responsible_node_id: int):
+        """Create replicas on R successor nodes"""
+        current_node_id = responsible_node_id
+        replicas_created = 0
+        
+        for i in range(self.replica_count):
+            # Find next successor
+            if current_node_id == self.node_id:
+                # We are the current node, find our successor
+                if self.successor() >= 0 and self.successor() in self.id_to_chordnode_map:
+                    current_node_id = self.successor()
+                else:
+                    break
+            else:
+                # Get successor of current node
+                if current_node_id in self.id_to_chordnode_map:
+                    try:
+                        succ_dict = self.id_to_chordnode_map[current_node_id].proxy.get_successor_node(self.node_id)
+                        current_node_id = hashing.get_node_id(succ_dict['ip'], succ_dict['port'], self.m)
+                    except Exception as e:
+                        self.log(f"Error getting successor for replica: {e}", 1)
+                        break
+                else:
+                    break
+            
+            # Store replica
+            if current_node_id == self.node_id:
+                # Store replica locally
+                if key_id not in self.file_storage:
+                    self.file_storage[key_id] = {
+                        'key': key,
+                        'data': data,
+                        'key_id': key_id,
+                        'timestamp': time.time(),
+                        'is_replica': True,
+                        'original_node': responsible_node_id
+                    }
+                else:
+                    self.file_storage[key_id]['is_replica'] = True
+                    self.file_storage[key_id]['original_node'] = responsible_node_id
+                self.log(f"Created replica {i+1} of '{key}' locally", 2)
+                replicas_created += 1
+            elif current_node_id in self.id_to_chordnode_map:
+                try:
+                    self.id_to_chordnode_map[current_node_id].proxy.store_replica_rpc(key, data, key_id, responsible_node_id)
+                    self.log(f"Created replica {i+1} of '{key}' on node {current_node_id}", 2)
+                    replicas_created += 1
+                except Exception as e:
+                    self.log(f"Error creating replica on node {current_node_id}: {e}", 1)
+        
+        if replicas_created < self.replica_count:
+            self.log(f"Warning: Only created {replicas_created}/{self.replica_count} replicas", 1)
+    
+    def get_file(self, key: str) -> str:
+        """
+        Retrieve a file from the DHT.
+        Returns the file data or None if not found.
+        """
+        key_id = self._get_key_hash(key)
+        self.log(f"Getting file with key='{key}' (hash={key_id})", 1)
+        
+        try:
+            # Find the node responsible for this key
+            responsible_node = self.find_successor(key_id)
+            responsible_node_id = hashing.get_node_id(responsible_node.ip, responsible_node.port, self.m)
+            
+            # Try to get from responsible node
+            if responsible_node_id == self.node_id:
+                # Check local storage
+                if key_id in self.file_storage:
+                    return self.file_storage[key_id]['data']
+            elif responsible_node_id in self.id_to_chordnode_map:
+                try:
+                    return self.id_to_chordnode_map[responsible_node_id].proxy.get_file_rpc(key, key_id)
+                except Exception as e:
+                    self.log(f"Error getting file from node {responsible_node_id}: {e}", 1)
+            
+            # If not found on responsible node, try replicas
+            return self._get_from_replicas(key, key_id)
+        except Exception as e:
+            self.log(f"Error in get_file: {e}", 0)
+            return None
+    
+    def _get_from_replicas(self, key: str, key_id: int) -> str:
+        """Try to get file from replica nodes"""
+        # Check local replicas first
+        if key_id in self.file_storage:
+            return self.file_storage[key_id]['data']
+        
+        # Try successor nodes
+        if self.successor() >= 0 and self.successor() in self.id_to_chordnode_map:
+            try:
+                return self.id_to_chordnode_map[self.successor()].proxy.get_file_rpc(key, key_id)
+            except:
+                pass
+        
+        return None
+    
+    def delete_file(self, key: str) -> bool:
+        """
+        Delete a file from the DHT and all its replicas.
+        """
+        key_id = self._get_key_hash(key)
+        self.log(f"Deleting file with key='{key}' (hash={key_id})", 1)
+        
+        try:
+            # Find the node responsible for this key
+            responsible_node = self.find_successor(key_id)
+            responsible_node_id = hashing.get_node_id(responsible_node.ip, responsible_node.port, self.m)
+            
+            deleted = False
+            
+            # Delete from responsible node
+            if responsible_node_id == self.node_id:
+                if key_id in self.file_storage:
+                    del self.file_storage[key_id]
+                    deleted = True
+            elif responsible_node_id in self.id_to_chordnode_map:
+                try:
+                    deleted = self.id_to_chordnode_map[responsible_node_id].proxy.delete_file_rpc(key, key_id)
+                except Exception as e:
+                    self.log(f"Error deleting file from node {responsible_node_id}: {e}", 1)
+            
+            # Delete replicas
+            self._delete_replicas(key, key_id)
+            
+            return deleted
+        except Exception as e:
+            self.log(f"Error in delete_file: {e}", 0)
+            return False
+    
+    def _delete_replicas(self, key: str, key_id: int):
+        """Delete replicas from successor nodes"""
+        # Delete local replica if exists
+        if key_id in self.file_storage and self.file_storage[key_id].get('is_replica', False):
+            del self.file_storage[key_id]
+        
+        # Delete from successor nodes
+        current_node_id = self.node_id
+        for i in range(self.replica_count):
+            if current_node_id == self.node_id:
+                if self.successor() >= 0 and self.successor() in self.id_to_chordnode_map:
+                    current_node_id = self.successor()
+                else:
+                    break
+            else:
+                if current_node_id in self.id_to_chordnode_map:
+                    try:
+                        succ_dict = self.id_to_chordnode_map[current_node_id].proxy.get_successor_node(self.node_id)
+                        current_node_id = hashing.get_node_id(succ_dict['ip'], succ_dict['port'], self.m)
+                    except:
+                        break
+                else:
+                    break
+            
+            if current_node_id != self.node_id and current_node_id in self.id_to_chordnode_map:
+                try:
+                    self.id_to_chordnode_map[current_node_id].proxy.delete_file_rpc(key, key_id)
+                except:
+                    pass
+    
+    def list_files(self) -> list:
+        """List all files stored on this node"""
+        files = []
+        for key_id, file_data in self.file_storage.items():
+            files.append({
+                'key': file_data['key'],
+                'key_id': key_id,
+                'is_replica': file_data.get('is_replica', False),
+                'timestamp': file_data.get('timestamp', 0)
+            })
+        return files
+    
+    # RPC methods for file operations (called by other nodes)
+    def store_file_rpc(self, key: str, data: str, key_id: int) -> bool:
+        """RPC method to store a file on this node"""
+        self.file_storage[key_id] = {
+            'key': key,
+            'data': data,
+            'key_id': key_id,
+            'timestamp': time.time(),
+            'is_replica': False
+        }
+        self.log(f"Received file '{key}' via RPC (key_id={key_id})", 1)
+        return True
+    
+    def store_replica_rpc(self, key: str, data: str, key_id: int, original_node_id: int) -> bool:
+        """RPC method to store a replica on this node"""
+        self.file_storage[key_id] = {
+            'key': key,
+            'data': data,
+            'key_id': key_id,
+            'timestamp': time.time(),
+            'is_replica': True,
+            'original_node': original_node_id
+        }
+        self.log(f"Received replica of '{key}' via RPC (key_id={key_id})", 2)
+        return True
+    
+    def get_file_rpc(self, key: str, key_id: int) -> str:
+        """RPC method to get a file from this node"""
+        if key_id in self.file_storage:
+            return self.file_storage[key_id]['data']
+        return None
+    
+    def delete_file_rpc(self, key: str, key_id: int) -> bool:
+        """RPC method to delete a file from this node"""
+        if key_id in self.file_storage:
+            del self.file_storage[key_id]
+            self.log(f"Deleted file '{key}' via RPC (key_id={key_id})", 1)
+            return True
+        return False
+    
+    def transfer_files_to_successor(self) -> dict:
+        """
+        Transfer files that should be stored on successor to the successor node.
+        Called when a node is leaving or when predecessor changes.
+        Returns dict of transferred files.
+        """
+        if self.successor() < 0 or self.successor() not in self.id_to_chordnode_map:
+            return {}
+        
+        transferred = {}
+        files_to_remove = []
+        
+        for key_id, file_data in self.file_storage.items():
+            # Check if this file should be on successor (files with key_id > successor are now successor's responsibility)
+            if not file_data.get('is_replica', False):
+                # This is a primary file, check if it should move to successor
+                if self.is_in_range(key_id, self.node_id, self.successor(), include_end=False):
+                    # File should stay with us
+                    continue
         else:
-            n_prime = self.closest_preceeding_node_id(node_id)
-            if (n_prime == self.node_id): return self.addr  # what to actually do here? 
-            return self.id_to_chordnode_map[n_prime].proxy.find_successor(node_id)
+                    # File should move to successor
+                    try:
+                        self.id_to_chordnode_map[self.successor()].proxy.store_file_rpc(
+                            file_data['key'], 
+                            file_data['data'], 
+                            key_id
+                        )
+                        transferred[key_id] = file_data['key']
+                        files_to_remove.append(key_id)
+                        self.log(f"Transferred file '{file_data['key']}' to successor {self.successor()}", 1)
+                    except Exception as e:
+                        self.log(f"Error transferring file to successor: {e}", 1)
+        
+        # Remove transferred files
+        for key_id in files_to_remove:
+            del self.file_storage[key_id]
+        
+        return transferred
     
->>>>>>> upstream/main
+    def receive_files_from_predecessor(self, predecessor_id: int) -> int:
+        """
+        Receive files from predecessor that should now be stored on this node.
+        Called when joining or when predecessor changes.
+        Returns number of files received.
+        """
+        if predecessor_id < 0 or predecessor_id not in self.id_to_chordnode_map:
+            return 0
+        
+        try:
+            # Get files from predecessor that should be on us
+            files_dict = self.id_to_chordnode_map[predecessor_id].proxy.get_files_for_successor_rpc(self.node_id)
+            received = 0
+            
+            for key_id_str, file_data in files_dict.items():
+                key_id = int(key_id_str)
+                self.file_storage[key_id] = {
+                    'key': file_data['key'],
+                    'data': file_data['data'],
+                    'key_id': key_id,
+                    'timestamp': time.time(),
+                    'is_replica': False
+                }
+                received += 1
+                self.log(f"Received file '{file_data['key']}' from predecessor (key_id={key_id})", 1)
+            
+            return received
+        except Exception as e:
+            self.log(f"Error receiving files from predecessor: {e}", 1)
+            return 0
+    
+    def get_files_for_successor_rpc(self, successor_id: int) -> dict:
+        """
+        RPC method to get files that should be transferred to successor.
+        Returns dict of files that should be on the successor node.
+        """
+        files_to_transfer = {}
+        
+        for key_id, file_data in self.file_storage.items():
+            if not file_data.get('is_replica', False):
+                # Check if this file should be on successor
+                if not self.is_in_range(key_id, self.node_id, successor_id, include_end=False):
+                    files_to_transfer[str(key_id)] = {
+                        'key': file_data['key'],
+                        'data': file_data['data']
+                    }
+        
+        return files_to_transfer
 
     def serve_rpc_stuff(self) -> None:
         # Create server
@@ -401,21 +795,9 @@ class ChordNode:
             print(f"Add request!!")
             return x + y
         self.server.register_function(adder_function, 'add')
-<<<<<<< HEAD
 
         # Register an instance; all the methods of the instance are
         # published as XML-RPC methods
-=======
-        # self.server.register_function(self.notify, 'notify')
-
-
-        # Register an instance; all the methods of the instance are
-        # published as XML-RPC methods (in this case, just 'mul').
-        class MyFuncs:
-            def mul(self, x, y):
-                return x * y
-
->>>>>>> upstream/main
         self.server.register_instance(self)
 
         # Run the server's main loop
