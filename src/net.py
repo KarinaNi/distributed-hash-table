@@ -22,11 +22,32 @@ from convenience import *
 from dht_node import DHTNode
 import hashing
 
-IP_ADDR = "127.0.0.1"
+def print_status(node:DHTNode):
+    """Print current node status"""
+    print("\n" + "="*40)
+    print(f"Node ID: {node.node_id}")
+    print(f"Address: {node.addr.ip}:{node.addr.port}")
+    print(f"Max ID: {node.max_id} (m={node.m})")
+    print(f"Predecessor: {node.predecessor()}")
+    print(f"Successor: {node.successor()}")
+    print(f"Successor list: {node.successor_list}")
+    print(f"\nFinger Table:")
+    for i in range(0, node.m + 1):
+        if i == 0:
+            print(f"  [{i}] Predecessor: {node.finger_table.get(i, -1)}")
+        else:
+            print(f"  [{i}] Finger[{node.get_finger_id(i)}]: {node.finger_table.get(i, -1)}")
+    print(f"\nKnown Nodes: {len(node.id_to_chordnode_map)}")
+    for node_id, entry in node.id_to_chordnode_map.items():
+        print(f"  ID {node_id}: {entry.addr.ip}:{entry.addr.port}")
+    print(f"Files:")
+    print(node.print_data_store())
+    print("="*40 + "\n")
+
 
 class ChordNodeRunner:
     def __init__(self, node, stabilization_interval=5):
-        self.node = node
+        self.node:DHTNode = node
         self.stabilization_interval = stabilization_interval
         self.running = True
         self.stabilization_thread = None
@@ -36,11 +57,11 @@ class ChordNodeRunner:
         def stabilize_loop():
             while self.running:
                 time.sleep(self.stabilization_interval)
-                if self.running:
+                if self.running and self.node.active:
                     try:
-                        self.node.stabilize()
-                        self.node.fix_fingers()
-                        self.node.check_predecessor()
+                        self.node.full_stabilize()
+                        if self.node.verbose >= 2:
+                            print_status(self.node)
                     except Exception as e:
                         print(f"[Stabilization Error] {e}")
         
@@ -52,30 +73,8 @@ class ChordNodeRunner:
         """Stop stabilization and close node"""
         self.running = False
         if self.stabilization_thread:
-            self.stabilization_thread.join(timeout=2)
+            self.stabilization_thread.join(timeout=self.stabilization_interval)
         self.node.close()
-
-def print_status(node):
-    """Print current node status"""
-    print("\n" + "="*60)
-    print(f"Node ID: {node.node_id}")
-    print(f"Address: {node.addr.ip}:{node.addr.port}")
-    print(f"Max ID: {node.max_id} (m={node.m})")
-    print(f"Predecessor: {node.predecessor()}")
-    print(f"Successor: {node.successor()}")
-    print(f"\nFinger Table:")
-    for i in range(0, node.m + 1):
-        if i == 0:
-            print(f"  [{i}] Predecessor: {node.finger_table.get(i, -1)}")
-        else:
-            print(f"  [{i}] Finger[{i}]: {node.finger_table.get(i, -1)}")
-    print(f"\nKnown Nodes: {len(node.id_to_chordnode_map)}")
-    for node_id, entry in node.id_to_chordnode_map.items():
-        print(f"  ID {node_id}: {entry.addr.ip}:{entry.addr.port}")
-    print(f"Files:")
-    print(node.print_data_store())
-    print("="*60 + "\n")
-
 
 
 def parse_command(cmd_str:str, node_runners:dict[int,ChordNodeRunner], args):
@@ -202,9 +201,7 @@ def parse_command(cmd_str:str, node_runners:dict[int,ChordNodeRunner], args):
                     return
                 
                 print("Running stabilization...")
-                node.stabilize()
-                node.fix_fingers()
-                node.check_predecessor()
+                node.full_stabilize()
                 print("Stabilization completed.")
             
             elif action == "leave" or action == "close" or action == "exit":
@@ -262,6 +259,9 @@ def parse_command(cmd_str:str, node_runners:dict[int,ChordNodeRunner], args):
             
         except Exception as e:
             print(f"Error executing command: {e}")
+    
+    if action == "exit":
+        return "exit"  # TODO: there's gotta be a better way man
             
 
 def main():
