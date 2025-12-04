@@ -73,7 +73,7 @@ class ChordNodeRunner:
         """Stop stabilization and close node"""
         self.running = False
         if self.stabilization_thread:
-            self.stabilization_thread.join(timeout=self.stabilization_interval)
+            self.stabilization_thread.join(timeout=self.stabilization_interval*2)
         self.node.close()
 
 
@@ -245,7 +245,10 @@ def parse_command(cmd_str:str, node_runners:dict[int,ChordNodeRunner], args):
                     return
                 fpath = cmd[1]
                 print(f"Putting file '{fpath}'...")
-                node.put_external_path(fpath)
+                if node.put_external_path(fpath):
+                    print(f"Success.")
+                else:
+                    print(f"Failed.")
 
             elif action == "restore":
                 if len(cmd) != 1:

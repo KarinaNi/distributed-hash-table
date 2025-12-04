@@ -7,10 +7,11 @@ import datetime as dt
 import shutil
 from glob import glob
 from threading import Lock
+from xmlrpc.client import ProtocolError
 
 
 DATA_SYNC_SECONDS = 5
-FIVE_HORSEMEN_OF_CONN_ERRORS = (ConnectionError, ConnectionAbortedError, ConnectionResetError, ConnectionRefusedError, TimeoutError)
+SIX_HORSEMEN_OF_CONN_ERRORS = (ConnectionError, ConnectionAbortedError, ConnectionResetError, ConnectionRefusedError, TimeoutError, ProtocolError)
 
 class DHTNode(ChordNodeBase):
     def __init__(self, ip: str, port: int, verbose: int = 0):
@@ -67,7 +68,7 @@ class DHTNode(ChordNodeBase):
             try:
                 # find_successor returns the node responsible for the key, so we can call put_primary()
                 return self.id_to_chordnode_map[succ_id].proxy.put_primary(path, contents)  # type: ignore
-            except FIVE_HORSEMEN_OF_CONN_ERRORS as e:
+            except SIX_HORSEMEN_OF_CONN_ERRORS as e:
                 self.log(f"Error in put RPC to node {succ_id}: {e}", 1)
                 # Fallback: store locally so we don't lose the file
                 self.log(
@@ -122,6 +123,8 @@ class DHTNode(ChordNodeBase):
         # propagate lamport ts and our node id to replicas
         self.replicate_to_successors(new_path, contents, lamport_ts=ts, origin_node_id=self.node_id)
         return True
+    
+
     def store_replica(self, path: str, contents: str, lamport_ts: int, origin_node_id: int) -> bool:
         """
         Store a replica of a file locally, resolving conflicts with Lamport timestamps.
@@ -132,16 +135,16 @@ class DHTNode(ChordNodeBase):
         # Normalize to base path (no CHORD_ROOT)
         base_path = get_base_path(path)
         key = hashing.get_key_id(base_path, self.m)
-        key_int = int(key)
+        if key not in self.replicas:
+            self.replicas.append(key)
 
         # What do we currently know about this key?
-        current_ts = self.lamport_map.get(key_int, None)
+        current_ts = self.lamport_map.get(key, None)
 
         # CASE 1: We have no local version yet → always accept
         if current_ts is None:
             key2, new_path = self.store(base_path, contents)
-            if key2 not in self.replicas:
-                self.replicas.append(key2)
+
             self.lamport_map[key2] = lamport_ts
             self.log(
                 f"Stored new replica with key '{key2}', path '{new_path}' "
@@ -153,8 +156,7 @@ class DHTNode(ChordNodeBase):
         # CASE 2: Incoming is strictly newer → overwrite local
         if lamport_ts > current_ts:
             key2, new_path = self.store(base_path, contents)
-            if key2 not in self.replicas:
-                self.replicas.append(key2)
+
             self.lamport_map[key2] = lamport_ts
             self.log(
                 f"Overwrote replica for key '{key2}' with newer version "
@@ -166,7 +168,7 @@ class DHTNode(ChordNodeBase):
         # CASE 3: Incoming is strictly older → ignore
         if lamport_ts < current_ts:
             self.log(
-                f"Ignored older replica for key '{key_int}' "
+                f"Ignored older replica for key '{key}' "
                 f"(local_ts={current_ts}, incoming_ts={lamport_ts}, origin={origin_node_id})",
                 2,
             )
@@ -177,8 +179,7 @@ class DHTNode(ChordNodeBase):
         if origin_node_id is not None and origin_node_id > self.node_id:
             # Accept incoming contents
             key2, new_path = self.store(base_path, contents)
-            if key2 not in self.replicas:
-                self.replicas.append(key2)
+
             self.lamport_map[key2] = lamport_ts
             self.log(
                 f"Tie on lamport ({lamport_ts}) for key '{key2}'; "
@@ -189,7 +190,7 @@ class DHTNode(ChordNodeBase):
         else:
             # Keep local version
             self.log(
-                f"Tie on lamport ({lamport_ts}) for key '{key_int}'; "
+                f"Tie on lamport ({lamport_ts}) for key '{key}'; "
                 f"kept local replica on node {self.node_id} over origin {origin_node_id}",
                 1,
             )
@@ -217,25 +218,8 @@ class DHTNode(ChordNodeBase):
         candidates = succ_ids[:max_replicas]
 
         for sid in candidates:
-            if sid < 0:
+            if sid < 0 or not self.can_reach_id(sid):
                 continue
-
-            # Make sure we have or can build a proxy for this node ID
-            if sid not in self.id_to_chordnode_map:
-                try:
-                    # If you have an address map, use it here. If not, skip.
-                    addr = self.id_to_address_map.get(sid)  # adjust name if needed
-                    if not addr:
-                        self.log(f"replicate_to_successors: no address for {sid}", 1)
-                        continue
-
-                    # Build and store the proxy
-                    proxy = self._create_proxy(addr)  # or whatever helper you use
-                    self.id_to_chordnode_map[sid] = proxy
-
-                except Exception as e:
-                    self.log(f"replicate_to_successors: failed to build proxy to {sid}: {e}", 1)
-                    continue
 
             proxy = self.id_to_chordnode_map[sid].proxy
 
@@ -291,7 +275,7 @@ class DHTNode(ChordNodeBase):
                     return contents
                 else:
                     self.log(f"Key was not found on primary node {succ_id}..", 1)
-            except FIVE_HORSEMEN_OF_CONN_ERRORS as e:
+            except SIX_HORSEMEN_OF_CONN_ERRORS as e:
                 self.log(f"Primary node {succ_id} unreachable: {e}", 1)
 
         # Case 3 — fallback to replicas
@@ -308,7 +292,7 @@ class DHTNode(ChordNodeBase):
                 # next_info = self.id_to_chordnode_map[current_id].proxy.get_successor_node()
                 # next_id = self.add_node_from_dict(next_info)
                 next_id = self.add_node_to_map(next_info)
-            except FIVE_HORSEMEN_OF_CONN_ERRORS:
+            except SIX_HORSEMEN_OF_CONN_ERRORS:
                 self.log(f"Unable to reach successor of {current_id}", 1)
                 return None
 
@@ -329,7 +313,7 @@ class DHTNode(ChordNodeBase):
                 if val is not None:
                     self.log(f"Replica for key {key_id} found at node {next_id}", 1)
                     return val
-            except FIVE_HORSEMEN_OF_CONN_ERRORS:
+            except SIX_HORSEMEN_OF_CONN_ERRORS:
                 self.log(f"Replica node {next_id} unreachable; checking next...", 1)
 
             current_id = next_id
@@ -376,7 +360,7 @@ class DHTNode(ChordNodeBase):
             self.log(f"Absorbing file '{path}'", 2)
             # note that this is OK even if not used by predecessior, it just means that it may take severak
             # stabilize rounds to move the files to the correct node, with O(n) time.
-            put_func = self.put if can_fwd else self.put_primary
+            put_func = self.put if can_fwd else self.put_primary  # FIXME
             if not (put_func(path,contents)):
                 failed_paths.append(path)
         if (len(failed_paths)):
@@ -413,7 +397,7 @@ class DHTNode(ChordNodeBase):
                 # TODO: HANDLE CHANGED FILES/CONSISTENCY AMONG REPLICAS
                 self.log(f"Found new file {path}... total {len(self.data_store)} files", 1)
                 # if put is successful, but key is not in our store, it must belong to somebody else..
-                if self.put(get_base_path(path), fget(path)) and path_to_key(path, self.m) not in self.data_store:
+                if self.put(get_base_path(path), fget(path)) and (path_to_key(path, self.m) not in self.data_store):
                     self.move_to_cache([path], copy=False)
                 
 
@@ -486,12 +470,14 @@ class DHTNode(ChordNodeBase):
     # ========== chord_base overrides ========== #
 
     # add logic to pull files from predecessor and push to successor
+    # TODO: ADD NEW REPLICAS IF A SUCCESSOR LEAVES
     def stabilize(self) -> None:
         super().stabilize()
         self.sync_data_store()
+
         # FIXME: REPLICATION/MODIFIED FILES ARE NOT HANDLED YET!!
         # push files/keys to successor
-        if (self.can_reach_id(self.successor())):
+        if (self.check_alive_else_rm(self.successor())):
             self.log(f"Trying to push files...",3)
             files_to_move = self.get_files_for_succ(self.predecessor())
             if len (files_to_move):
@@ -501,17 +487,25 @@ class DHTNode(ChordNodeBase):
                 self.move_to_cache(list(files_to_move.keys()), copy=False)
                 try:
                     failed_paths:list[str] = self.id_to_chordnode_map[self.successor()].proxy.absorb_predecessor_files(files_to_move, True) # type: ignore
-                except FIVE_HORSEMEN_OF_CONN_ERRORS:  # on connection error, return all keys from cache
+                except Exception as e:  # on error, return all keys from cache
+                    self.log(f"couldn't move files to successor: {e}", 0)
                     failed_paths:list[str] = list(files_to_move.keys())
                 self.fetch_from_cache(failed_paths)  # return files that couldn't be transferred back into local storage
         # TODO: ENSURE THAT ALL SUCCESSORS ON LIST (IF r > 0) HAVE REPLICAS, IDEALLY NOT BY RE-SENDING THE FILE EVERY STABILIZE 
 
 
     def leave(self):
+        self.log(f"Starting leave...", 2)
         self.active = False
+        
+        # delete replicas
+        replica_paths:list = [p for k,p in self.data_store.items() if k in self.replicas]
+        # self.log(f"Got replicas during leave...", 0)
+        self.move_to_cache(replica_paths, copy=False)
+        # self.log(f"Moved to cache during leave...", 0)
         if (self.can_reach_id(self.successor())):
             # hand all files over to successor
-            self.sync_data_store()
+            # self.sync_data_store()
             keys = [k for k in self.data_store.keys() if k not in self.replicas]  # push only the files we own... owners of other files will manage their own replicas
             files_to_move = self.load_local_files_batch(keys)
 
@@ -519,6 +513,7 @@ class DHTNode(ChordNodeBase):
                 self.log(f"Leaving, pushing {len(files_to_move)} files to successor {self.successor()}...",0)
 
                 self.move_to_cache(list(files_to_move.keys()), copy=False)
+                # self.log(f"Trying to proxy during leave...", 0)
                 try:
                     # we prevent the files from being moved off of the successor (i.e., use put_primary, not put) 
                     # because otherwise the files will just end up back with us
@@ -528,6 +523,8 @@ class DHTNode(ChordNodeBase):
                     failed_paths:list[str] = list(files_to_move.keys())
                 self.fetch_from_cache(failed_paths)  # keep files that we couldn't transfer in local
                 self.log(f"Kept {len(failed_paths)} files in local.", 0)
+
+        # self.log(f"Finished DHT leave...", 0)
         super().leave()
             
     # ========== DHT helpers and convenience ========== #
