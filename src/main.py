@@ -41,12 +41,12 @@ class ChordNodeRunner:
                         self.node.fix_fingers()  # Incremental update (one finger per call)
                         self.node.check_predecessor()
                         # Periodically validate finger table (every 5th stabilization)
-                        if hasattr(self, '_stab_count'):
-                            self._stab_count += 1
-                        else:
-                            self._stab_count = 1
-                        if self._stab_count % 5 == 0:
-                            self.node.validate_finger_table()
+                        # if hasattr(self, '_stab_count'):
+                        #     self._stab_count += 1
+                        # else:
+                        #     self._stab_count = 1
+                        # if self._stab_count % 5 == 0:
+                        #     self.node.validate_finger_table()
                     except Exception as e:
                         print(f"[Stabilization Error] {e}")
         
@@ -379,7 +379,7 @@ Examples:
     # Create node
     try:
         # Use the DHT-specific node implementation
-        node = DHTNode(args.ip, args.port, args.verbose)
+        node:DHTNode = DHTNode(args.ip, args.port, args.verbose)
         runner = ChordNodeRunner(node, args.stabilize_interval)
         
         # Create ring or join network
@@ -394,7 +394,7 @@ Examples:
             print("Join completed.")
         else:
             print("\nCreating new ring...")
-            node.create(int(args.m), node.r)  # r comes from node's default (2)
+            node.create(int(args.m), 0)  # r comes from node's default (2)
             print("Ring created.")
         
         # Start periodic stabilization
@@ -448,6 +448,7 @@ Examples:
                 termios.tcsetattr(stdin, termios.TCSADRAIN, old_settings)
                 sel.close()
         else:
+            os.system('color')
             # Windows: use simple blocking input
             try:
                 while True:

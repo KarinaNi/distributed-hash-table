@@ -434,7 +434,8 @@ class DHTNode(ChordNodeBase):
                 keys.append(key)
 
         files:dict[str,str] = self.load_local_files_batch(keys)
-        self.log(f"Got files {files.keys()} for ID {self.successor()}", 2)
+        if len(files):
+            self.log(f"Got files {list(files.keys())} for ID {self.successor()}", 3)
         
         return files
 

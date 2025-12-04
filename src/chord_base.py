@@ -7,12 +7,16 @@ import time
 from convenience import *
 from socket import setdefaulttimeout  # used to set timeout for RPC
 from threading import Lock
+from termcolor import cprint
 
+
+T_COLORS = ["red", "yellow", "green", "cyan", "blue", "magenta"]
 FIVE_HORSEMEN_OF_CONN_ERRORS = (ConnectionError, ConnectionAbortedError, ConnectionResetError, ConnectionRefusedError, TimeoutError)
 
 class ChordNodeBase:
     node_id:int = -1
     max_id:int = 0  # 2^m - 1
+    color = "white"
 
     def __init__(self, ip:str, port:int, verbose:int=0):
         setdefaulttimeout(10)  # 10 second timeout, NOTE: this is set globally
@@ -32,43 +36,52 @@ class ChordNodeBase:
         # optional map to keep per-key lamport timestamps when needed
         self.lamport_map: dict = {}
 
-        print(f"[DEBUG] Creating RPC server on {ip}:{port}...")
         self.server = rpc_serv((ip, port), requestHandler=chord_rpc.RequestHandler, bind_and_activate=True, allow_none=True, logRequests=False)
-        print(f"[DEBUG] RPC server created, starting thread...")
         self.rpc_thread = threading.Thread(target=self.serve_rpc_stuff)
         self.rpc_thread.start()
-        print(f"[DEBUG] RPC thread started.")
         self.proxy_lock = Lock()  # this should probably be per-proxy?
 
-        self.log(f"Created new node with ID = {self.node_id}, and started server on {ip}:{port}", 0)
+        self.log(f"Created new node and started server on {ip}:{port}", 0)
         self.active:bool=False
 
     # ========== object management ========== #
 
     def setup(self):
         # init finger table
-        print(f"[DEBUG] setup() called, initializing finger table...")
         for i in range(0, self.m + 1):
             self.finger_table[i] = -1  # Finger entries
         self.max_id = pow(2,self.m)-1
-        print(f"[DEBUG] Computing node ID for {self.addr.ip}:{self.addr.port} with m={self.m}...")
         self.node_id = hashing.get_node_id(self.addr.ip, self.addr.port, self.m)
-        print(f"[DEBUG] Node ID computed: {self.node_id}")
         self.successor_list = self.r*[-1]
         self.active = True
-        print(f"[DEBUG] setup() complete, node is now active.")  # Now RPC server can respond to requests
+
+        nCols = len(T_COLORS)
+        col_idx = self.node_id % (2*nCols)
+        self.color = ""
+        if col_idx >= nCols:
+            col_idx -= nCols
+            self.color = "light_"
+        self.color += T_COLORS[col_idx]
+        
+        self.log(f"Set up new node with ID = {self.node_id}", 1)
 
     # shut down server and join server thread
     def close(self):
         self.log(f"Closing...", 0)
-        self.server.shutdown()
-        self.rpc_thread.join()
+        try:
+            self.server.shutdown()
+        except FIVE_HORSEMEN_OF_CONN_ERRORS as e:
+            self.log(f"Failure while closing RPC server: {e}", 0)
+        self.rpc_thread.join(timeout=10)
+        if self.rpc_thread.is_alive():
+            self.log(f"WARN: thread did not terminate properly...", 0)
 
     # simple helper to print formatted output. Include verbosity because
     # it's somewhat analagous to priority
     def log(self, s:str, v:int):
-        if self.verbose >= v: print(f"[{v} | Node {self.node_id} @ {self.lamport}] {s}")
-
+        if self.verbose >= v: 
+            cprint(f"[{v} | {self.addr.port} | Node {self.node_id} @ {self.lamport}] ", color=self.color, on_color='on_black', end='')
+            print(s)
 
     # ========== pred/succ helpers ========== #
 
@@ -150,13 +163,6 @@ class ChordNodeBase:
         self.log(f"Final successor list: {succ_list}", 2)
         return succ_list
 
-            
-
-    # TODO: 
-    # def get_successors(self, node_id) -> list[int]:
-    #     unique_ids:set = set()
-    #     pass
-    
     # ========== node management ========== #
 
     # remove a node from the map, finger table, and successor list.
@@ -525,21 +531,13 @@ class ChordNodeBase:
 
     # status ping, returns info about self and network
     def rpc_ping(self) -> dict:
-        """
-        Simple liveness + metadata check used by tests and other nodes.
-        """
-        if self.active:
-            return {
-                "ip": self.addr.ip,
+        if (self.active):
+            return {"ip": self.addr.ip,
                 "port": self.addr.port,
                 "m": self.m,
-                "r": self.r,
-                "id": self.node_id,  # <-- this fixes 'ID: unknown'
-            }
+                "r": self.r}
         else:
-            # When inactive, return empty dict so callers know it's not live
             return {}
-
         
     # format find_successor return value as dict for RPC
     def find_successor_rpc(self, node_id) -> dict:
