@@ -188,7 +188,7 @@ def parse_command(cmd_str:str, node_runners:dict[int,ChordNodeRunner], args):
                     print("Usage: ls")
                     return
                 
-                print(f" -- Files on node {node_name} -- ")
+                print(f" -- Files on node {node_name} (ID {node.node_id}) -- ")
                 # we do it like this so that we can have the filenames indented by a tab
                 files = node.print_data_store().split('\n')
                 for file in files:
@@ -217,11 +217,11 @@ def parse_command(cmd_str:str, node_runners:dict[int,ChordNodeRunner], args):
                 print(f"Node {node_name} closed.")
             
             elif action == "find" or action == "f":
-                if len(cmd) != 1:
-                    print("Usage: find")
+                if len(cmd) != 2:
+                    print("Usage: find <target>")
                     return
                 
-                target_id = node_name
+                target_id = int(cmd[1])
                 print(f"Finding successor for node ID {target_id}...")
                 succ = node.find_successor(target_id)
                 succ_id = hashing.get_node_id(succ.ip, succ.port, node.m)
@@ -246,6 +246,16 @@ def parse_command(cmd_str:str, node_runners:dict[int,ChordNodeRunner], args):
                 fpath = cmd[1]
                 print(f"Putting file '{fpath}'...")
                 if node.put_external_path(fpath):
+                    print(f"Success.")
+                else:
+                    print(f"Failed.")
+
+            elif action == "remove" or action == "del":
+                if len(cmd) != 2:
+                    print(f"Usage: del <path>")
+                fpath = cmd[1]
+                print(f"Deleting file {fpath}...")
+                if node.remove(fpath):
                     print(f"Success.")
                 else:
                     print(f"Failed.")

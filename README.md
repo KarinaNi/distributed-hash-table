@@ -10,6 +10,49 @@ A complete implementation of the Chord Distributed Hash Table protocol in Python
 ✅ **Week 4 (Nov 10-16)**: Finger tables, building, and efficient lookups  
 ✅ **Week 5 (Nov 17-23)**: File operations and replica maintenance  
 ✅ **Week 6 (Nov 23-30)**: Churn rate, failure rate, latency, and performance metrics
+✅ **Week 7 (Dec 1-7)**: Testing, improving, and finalizing with different physical and virtual machines
+
+## Project Status: ✅ Working
+
+### Core Functionality
+
+- **Code compiles**: All Python files compile without syntax errors
+- **Node operations**: Create, join, leave work correctly
+- **Lookups**: `find_successor()` works with finger tables
+- **File operations**: Put, get, delete, list all functional
+- **Replication**: Automatic replica management works
+- **Stabilization**: Automatic ring maintenance works
+- **Metrics**: Comprehensive tracking system works
+
+### Tests Passing
+
+- **`test_correctness.py`**: ✅ Passes (churn, finger tables, file persistence)
+- **`test_metrics.py`**: ✅ Passes (metrics collection)
+- **Manual tests**: Node creation, ring creation, lookups, file operations all work
+
+### Code Quality
+
+- ✅ No linter errors
+- ✅ Imports work correctly
+- ✅ Main entry point functional
+
+### Minor Notes
+
+- Some older test files (`test_1_node.py`, `test_10_nodes.py`) may use outdated APIs, but the main `test_correctness.py` is comprehensive and passes
+- Some TODO/FIXME comments exist but are for future enhancements, not critical bugs
+
+### Summary
+
+**The project is fully functional and ready for use.** All major features work:
+
+- Distributed hash table with Chord protocol
+- File storage and retrieval
+- Automatic replication
+- Fault tolerance
+- Performance metrics
+- Churn handling
+
+The correctness test demonstrates the system handles node joins, leaves, failures, and file persistence correctly.
 
 ## Key Capabilities
 
@@ -44,18 +87,154 @@ distributed-hash-table-main/
 ## Requirements
 
 - Python 3.6+
-- `requests` library (for URI validation)
+- `termcolor` library (optional, for colored output - has fallback if not installed)
 
 ### Installation
 
 ```bash
-pip install requests
+# Install optional dependencies (for colored output)
+pip install termcolor
 ```
 
 Or add to `requirements.txt`:
 ```
-requests
+termcolor
 ```
+
+Note: The system will work without `termcolor` - it has a fallback implementation.
+
+## How to Run the System
+
+### Prerequisites
+
+1. **Python Installation**: Ensure Python 3.6+ is installed
+   ```bash
+   python3 --version
+   ```
+
+2. **Navigate to Project Directory**:
+   ```bash
+   cd distributed-hash-table-main
+   ```
+
+### Running a Single Node (Create New Ring)
+
+1. **Open Terminal 1** and run:
+   ```bash
+   cd src
+   python3 main.py --port 8080 --create 5
+   ```
+   
+   This creates a new Chord ring with:
+   - Node running on port 8080
+   - Identifier space of 5 bits (2^5 = 32 possible IDs)
+   - Automatic stabilization enabled (every 5 seconds)
+
+2. **Wait for initialization** - You should see:
+   ```
+   ============================================================
+   Chord DHT Node
+   ============================================================
+   Starting node on 127.0.0.1:8080
+   ============================================================
+   
+   Creating new ring...
+   Ring created.
+   
+   Running in non-interactive mode. Press Ctrl+C to stop.
+   ```
+
+### Running Multiple Nodes (Join Existing Network)
+
+1. **Keep Terminal 1 running** (the first node)
+
+2. **Open Terminal 2** and run:
+   ```bash
+   cd src
+   python3 main.py --port 8081 --create 5 --join 127.0.0.1 8080
+   ```
+   
+   This joins the network via the node on port 8080.
+
+3. **Open Terminal 3** (optional, for more nodes):
+   ```bash
+   cd src
+   python3 main.py --port 8082 --create 5 --join 127.0.0.1 8080
+   ```
+
+4. **Wait 10-15 seconds** for automatic stabilization to complete. Nodes will:
+   - Discover each other
+   - Update finger tables
+   - Transfer files if needed
+
+### Interactive Mode
+
+To use interactive commands, add the `--interactive` flag:
+
+```bash
+python3 main.py --port 8080 --create 5 --interactive
+```
+
+Then you can use commands like:
+- `status` - View node status
+- `put <key> <data>` - Store a file
+- `get <key>` - Retrieve a file
+- `list` - List all files
+- `metrics` - View performance metrics
+- `help` - Show all commands
+
+### Running on Different Machines
+
+To run nodes on different physical or virtual machines:
+
+1. **On Machine 1** (IP: 192.168.1.100):
+   ```bash
+   python3 main.py --ip 192.168.1.100 --port 8080 --create 5
+   ```
+
+2. **On Machine 2** (IP: 192.168.1.101):
+   ```bash
+   python3 main.py --ip 192.168.1.101 --port 8080 --create 5 --join 192.168.1.100 8080
+   ```
+
+3. **On Machine 3** (IP: 192.168.1.102):
+   ```bash
+   python3 main.py --ip 192.168.1.102 --port 8080 --create 5 --join 192.168.1.100 8080
+   ```
+
+**Important Notes for Multi-Machine Setup:**
+- Ensure all machines can reach each other (check firewall settings)
+- Use the actual IP address of the first node (not 127.0.0.1)
+- All nodes must use the same `-m` value (identifier space size)
+- Ports must be accessible between machines
+
+### Running Tests
+
+1. **Correctness Test** (comprehensive churn and file persistence test):
+   ```bash
+   python3 test_prog/test_correctness.py
+   ```
+
+2. **Metrics Test** (verify metrics collection):
+   ```bash
+   python3 test_metrics.py
+   ```
+
+3. **Single Node Test**:
+   ```bash
+   python3 test_prog/test_1_node.py
+   ```
+
+4. **Multi-Node Test**:
+   ```bash
+   python3 test_prog/test_10_nodes.py
+   ```
+
+### Stopping Nodes
+
+- **In non-interactive mode**: Press `Ctrl+C` in the terminal
+- **In interactive mode**: Type `exit`, `quit`, or `close`
+- **Graceful shutdown**: The node will transfer files to its successor before shutting down
 
 ## Quick Start
 
@@ -332,6 +511,8 @@ chord> latency
 - ✅ Churn rate tracking (node joins/leaves/failures per second)
 - ✅ Failure rate tracking (RPC and file operation failures)
 - ✅ Latency statistics for all operations (lookups, RPC calls, file ops, stabilization)
+- ✅ RPC calls per operation tracking (lookup, put, get, delete, stabilization)
+- ✅ Failure recovery time tracking (detection to recovery duration)
 - ✅ Operation counters (total lookups, RPC calls, stabilizations)
 - ✅ Network state tracking (current/max nodes seen, uptime)
 - ✅ Rolling window statistics (configurable sample window)
@@ -370,7 +551,9 @@ chord> latency
 - **Churn Rate**: Tracks rate of node joins, leaves, and failures over time windows
 - **Failure Rate**: Monitors RPC call failures and file operation failures
 - **Latency Tracking**: Measures operation times for lookups, RPC calls, file operations, and stabilization
-- **Statistics**: Provides min, max, average, and median latencies for each operation type
+- **RPC Calls Per Operation**: Tracks number of RPC calls made during each operation type
+- **Failure Recovery Time**: Measures time from failure detection to recovery completion
+- **Statistics**: Provides min, max, average, and median values for all metrics
 - **Network Monitoring**: Tracks current and maximum nodes seen, uptime, and operation counts
 
 ## Troubleshooting
@@ -409,6 +592,8 @@ The metrics system tracks:
 - **Churn Rate**: Rate at which nodes join, leave, or fail (nodes/second)
 - **Failure Rate**: Percentage of failed RPC calls and file operations
 - **Latency**: Operation times for lookups, RPC calls, file operations, and stabilization
+- **RPC Calls Per Operation**: Number of RPC calls made during each operation type
+- **Failure Recovery Time**: Time from failure detection to recovery completion
 - **Operation Counts**: Total number of lookups, RPC calls, and stabilizations
 - **Network State**: Current and maximum nodes seen, node uptime
 
@@ -426,6 +611,8 @@ Displays:
 - Churn rate (joins/leaves/failures per second)
 - Failure rates (RPC and file operations)
 - Latency statistics (min, max, avg, median) for all operations
+- RPC calls per operation statistics
+- Failure recovery time statistics
 
 #### Churn Rate
 
@@ -492,6 +679,34 @@ Statistics include:
 - **Median**: Middle value of all operations
 - **Count**: Number of samples collected
 
+#### RPC Calls Per Operation
+
+Tracks the number of RPC calls made during each operation:
+- **Lookup Operations**: RPC calls needed to find a successor
+- **File Operations**: RPC calls for put, get, and delete operations
+- **Stabilization**: RPC calls during stabilization cycles
+
+This metric helps understand:
+- Network efficiency (fewer RPCs = more efficient)
+- Operation complexity (how many nodes are contacted)
+- Performance optimization opportunities
+
+Statistics include min, max, average, and median RPC calls per operation type.
+
+#### Failure Recovery Time
+
+Measures the time from when a failure is detected until recovery is complete:
+- **Failure Detection**: When a node failure is detected (e.g., in finger table)
+- **Recovery Completion**: When the system has recovered (e.g., removed failed node, updated tables)
+- **Recovery Duration**: Time between detection and completion
+
+This metric helps understand:
+- System resilience (how quickly it recovers from failures)
+- Network stability (faster recovery = more stable)
+- Fault tolerance effectiveness
+
+Statistics include min, max, average, and median recovery times, plus counts of failures detected and recoveries completed.
+
 ### Metrics Collection
 
 Metrics are automatically collected during normal operation:
@@ -507,6 +722,8 @@ Remote nodes can query metrics via RPC:
 - `get_churn_rate_rpc(window_seconds)` - Get churn rate for time window
 - `get_failure_rate_rpc()` - Get failure rate statistics
 - `get_latency_stats_rpc()` - Get latency statistics
+- `get_rpc_calls_per_operation_rpc()` - Get RPC calls per operation statistics
+- `get_failure_recovery_stats_rpc()` - Get failure recovery time statistics
 
 ### Example Metrics Output
 
@@ -547,7 +764,24 @@ Latency Statistics (ms):
     Min: 0.89ms, Max: 12.34ms
     Avg: 3.21ms, Median: 2.78ms
     Samples: 128
-  ...
+
+RPC Calls Per Operation:
+  Lookup:
+    Min: 0.0, Max: 3.0
+    Avg: 1.2, Median: 1.0
+    Samples: 45
+  Put:
+    Min: 1.0, Max: 5.0
+    Avg: 2.5, Median: 2.0
+    Samples: 15
+
+Failure Recovery:
+  Recovery Time:
+    Min: 10.5ms, Max: 250.3ms
+    Avg: 85.2ms, Median: 75.0ms
+    Samples: 8
+  Failures Detected: 8
+  Recoveries Completed: 8
 ============================================================
 ```
 
@@ -563,15 +797,6 @@ python test_prog/hash_test.py --port 8080 -m 5
 # RPC-based test
 python test_prog/rpc_test.py --port 8080 -m 5
 ```
-
-## Project Status
-
-- **Week 1**: ✅ Complete - Socket connections established
-- **Week 2**: ✅ Complete - Create, join, leave operations
-- **Week 3**: ✅ Complete - Stabilization and successor management with finger tables
-- **Week 4**: ✅ Complete - Finger tables, building, and efficient lookups
-- **Week 5**: ✅ Complete - File operations and replica maintenance
-- **Week 6**: ✅ Complete - Churn rate, failure rate, latency, and performance metrics
 
 ## License
 
