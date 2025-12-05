@@ -40,13 +40,6 @@ class ChordNodeRunner:
                         self.node.stabilize()
                         self.node.fix_fingers()  # Incremental update (one finger per call)
                         self.node.check_predecessor()
-                        # Periodically validate finger table (every 5th stabilization)
-                        # if hasattr(self, '_stab_count'):
-                        #     self._stab_count += 1
-                        # else:
-                        #     self._stab_count = 1
-                        # if self._stab_count % 5 == 0:
-                        #     self.node.validate_finger_table()
                     except Exception as e:
                         print(f"[Stabilization Error] {e}")
         
@@ -81,7 +74,6 @@ def print_status(node):
     print(f"\nKnown Nodes: {len(node.id_to_chordnode_map)}")
     for node_id, entry in node.id_to_chordnode_map.items():
         print(f"  ID {node_id}: {entry.addr.ip}:{entry.addr.port}")
-        # Show successor list (helpful for debugging replication / successor behavior)
         try:
             print(f"Successor List: {node.successor_list}")
         except Exception:
@@ -243,7 +235,6 @@ def parse_command(cmd_str, node, runner):
             print(f"  Total RPC Calls: {summary['operation_counts']['total_rpc_calls']}")
             print(f"  Total Stabilizations: {summary['operation_counts']['total_stabilizations']}")
             
-            # Churn Rate
             churn = summary['churn_rate']
             print(f"\nChurn Rate (last {churn['window_seconds']:.0f}s):")
             print(f"  Join Rate: {churn['join_rate']:.4f} nodes/sec")
@@ -252,7 +243,6 @@ def parse_command(cmd_str, node, runner):
             print(f"  Total Churn: {churn['total_churn_rate']:.4f} nodes/sec")
             print(f"  Joins: {churn['joins_in_window']}, Leaves: {churn['leaves_in_window']}, Failures: {churn['failures_in_window']}")
             
-            # Failure Rate
             failures = summary['failure_rate']
             print(f"\nFailure Rates:")
             print(f"  RPC Failure Rate: {failures['rpc_failure_rate']:.2f}% ({failures['rpc_failures']}/{failures['rpc_total']})")
@@ -261,7 +251,6 @@ def parse_command(cmd_str, node, runner):
                 if total > 0:
                     print(f"  {op.upper()} Failure Rate: {rate:.2f}% ({failures['file_op_failures'][op]}/{total})")
             
-            # Latency Stats
             latencies = summary['latency_stats']
             print(f"\nLatency Statistics (ms):")
             for op_name, stats in latencies.items():
@@ -308,7 +297,7 @@ def parse_command(cmd_str, node, runner):
             print("  join <ip> <port>   - Join network via existing node")
             print("  create, c          - Create new ring")
             print("  stabilize, stab    - Run stabilization manually")
-            print("  leave, l            - Leave network gracefully")
+            print("  leave, l           - Leave network gracefully")
             print("  find <node_id>     - Find successor for given ID")
             print("  fingers, ft        - Validate and display finger table")
             print("  put <key> <data>   - Store a file in the DHT")
@@ -336,13 +325,13 @@ def main():
         epilog="""
 Examples:
   # Create a new ring
-  python main.py --port 8080 -m 5
+  python main.py --port 8080 --create 5
   
   # Join an existing network
-  python main.py --port 8081 -m 5 --join 127.0.0.1 8080
+  python main.py --port 8081 --create 5 --join 127.0.0.1 8080
   
   # Run with verbose output
-  python main.py --port 8082 -m 5 --join 127.0.0.1 8080 -v 2
+  python main.py --port 8082 --create 5 --join 127.0.0.1 8080 -v 2
         """
     )
     
@@ -350,14 +339,14 @@ Examples:
                        help='IP address to bind to (default: 127.0.0.1)')
     parser.add_argument('--port', type=int, required=True,
                        help='Port number to bind to (required)')
-    # parser.add_argument('-m', type=int, default=5,
-    #                    help='Number of bits in identifier space (default: 5)')
     parser.add_argument('-v', '--verbose', action='count', default=0,
-                       help='Verbosity level: 0=minimal, 1=normal, 2=debug, 3=all (use format -v, -vv, -vvv)')
+                       help='Verbosity level: 0=minimal, 1=normal, 2=debug, 3=all')
     parser.add_argument('--stabilize-interval', type=int, default=5,
                        help='Stabilization interval in seconds (default: 5)')
     parser.add_argument('--no-auto-stabilize', action='store_true',
                        help='Disable automatic periodic stabilization')
+    parser.add_argument('--interactive', action='store_true',
+                       help='Run node with interactive CLI (default: non-interactive)')
     
     init_action = parser.add_mutually_exclusive_group(required=True)
     init_action.add_argument('--join', nargs=2, metavar=('IP', 'PORT'),
@@ -373,16 +362,12 @@ Examples:
     print("Chord DHT Node")
     print("="*60)
     print(f"Starting node on {args.ip}:{args.port}")
-    # print(f"Identifier space: {2**args.m} (m={args.m})")
     print("="*60)
     
-    # Create node
     try:
-        # Use the DHT-specific node implementation
-        node:DHTNode = DHTNode(args.ip, args.port, args.verbose)
+        node: DHTNode = DHTNode(args.ip, args.port, args.verbose)
         runner = ChordNodeRunner(node, args.stabilize_interval)
         
-        # Create ring or join network
         if args.join:
             join_ip, join_port = args.join
             join_port = int(join_port)
@@ -390,27 +375,37 @@ Examples:
             referral = SockAddr(join_ip, join_port)
             if not node.join(referral):
                 print(f"Join failed. Aborting...")
-                exit(1)
+                sys.exit(1)
             print("Join completed.")
         else:
             print("\nCreating new ring...")
-            node.create(int(args.m), 0)  # r comes from node's default (2)
+            node.create(int(args.m), 0)  # r comes from node's default
             print("Ring created.")
         
-        # Start periodic stabilization
         if not args.no_auto_stabilize:
             runner.start_stabilization()
         
-        # Wait a bit for server to start
         time.sleep(1)
         
-        # Interactive command interface
+        # DEFAULT: NON-INTERACTIVE MODE
+        if not args.interactive:
+            print("\nRunning in non-interactive mode. Press Ctrl+C to stop.")
+            try:
+                while True:
+                    time.sleep(1)
+            except KeyboardInterrupt:
+                print("\nKeyboard interrupt received. Shutting down node...")
+            finally:
+                runner.stop()
+                print("\nExiting...")
+            return
+        
+        # INTERACTIVE MODE
         print("\n" + "="*60)
         print("Interactive Mode")
         print("Type 'help' for commands or 'exit' to quit")
         print("="*60 + "\n")
         
-        # Setup stdin for non-blocking input (Unix/Mac only)
         if sys.platform != 'win32':
             stdin = sys.stdin.fileno()
             old_settings = termios.tcgetattr(stdin)
@@ -424,21 +419,19 @@ Examples:
                     events = sel.select(timeout=1.0)
                     for key, mask in events:
                         if key.fileobj == sys.stdin:
-                            c = key.fileobj.read(1) # type: ignore
+                            c = key.fileobj.read(1)  # type: ignore
                             if c == '\n':
                                 cmd_str = key.data.msg
                                 key.data.msg = ""
                                 if cmd_str.strip():
                                     result = parse_command(cmd_str, node, runner)
                                     if result == "exit":
-                                        break
+                                        raise KeyboardInterrupt
                             else:
                                 key.data.msg += c
-                                # Echo character
                                 sys.stdout.write(c)
                                 sys.stdout.flush()
                     
-                    # Check if we should exit
                     if not runner.running:
                         break
                         
@@ -449,7 +442,6 @@ Examples:
                 sel.close()
         else:
             os.system('color')
-            # Windows: use simple blocking input
             try:
                 while True:
                     cmd_str = input("chord> ")
@@ -462,7 +454,6 @@ Examples:
             except EOFError:
                 pass
         
-        # Cleanup
         runner.stop()
         print("\nExiting...")
         
