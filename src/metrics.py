@@ -49,6 +49,20 @@ class MetricsTracker:
         self.total_rpc_calls: int = 0
         self.total_stabilizations: int = 0
         
+        # RPC calls per operation tracking
+        self.rpc_calls_per_operation: Dict[str, deque] = {
+            'lookup': deque(maxlen=window_size),
+            'put': deque(maxlen=window_size),
+            'get': deque(maxlen=window_size),
+            'delete': deque(maxlen=window_size),
+            'stabilization': deque(maxlen=window_size)
+        }
+        
+        # Failure recovery tracking
+        self.failure_detection_times: deque = deque(maxlen=window_size)  # When failures detected
+        self.failure_recovery_times: deque = deque(maxlen=window_size)  # When recovery completed
+        self.failure_recovery_durations: deque = deque(maxlen=window_size)  # Time to recover
+        
         # Network state
         self.max_nodes_seen: int = 0
         self.current_node_count: int = 0
@@ -78,6 +92,35 @@ class MetricsTracker:
                 self.file_op_successes[operation] = self.file_op_successes.get(operation, 0) + 1
             else:
                 self.file_op_failures[operation] = self.file_op_failures.get(operation, 0) + 1
+    
+    def record_rpc_calls_for_operation(self, operation: str, rpc_count: int):
+        """Record the number of RPC calls made during an operation."""
+        with self.lock:
+            if operation in self.rpc_calls_per_operation:
+                self.rpc_calls_per_operation[operation].append(rpc_count)
+    
+    def record_failure_detection(self):
+        """Record when a failure is detected (e.g., node failure in finger table)."""
+        with self.lock:
+            self.failure_detection_times.append(time.time())
+    
+    def record_failure_recovery(self, detection_time: Optional[float] = None):
+        """
+        Record when recovery from a failure is completed.
+        If detection_time is provided, calculates recovery duration.
+        """
+        with self.lock:
+            recovery_time = time.time()
+            self.failure_recovery_times.append(recovery_time)
+            
+            if detection_time is not None:
+                recovery_duration = recovery_time - detection_time
+                self.failure_recovery_durations.append(recovery_duration)
+            elif self.failure_detection_times:
+                # Use most recent detection time
+                last_detection = self.failure_detection_times[-1]
+                recovery_duration = recovery_time - last_detection
+                self.failure_recovery_durations.append(recovery_duration)
     
     def record_stabilization_time(self, duration: float):
         """Record a stabilization operation duration."""
@@ -207,6 +250,60 @@ class MetricsTracker:
                 'file_delete': calc_stats(self.file_op_times.get('delete', deque()))
             }
     
+    def get_rpc_calls_per_operation(self) -> Dict[str, Dict[str, float]]:
+        """
+        Get statistics on RPC calls per operation.
+        
+        Returns:
+            Dictionary with min, max, avg, and median RPC calls for each operation type
+        """
+        with self.lock:
+            def calc_stats(counts: deque) -> Dict[str, float]:
+                if not counts:
+                    return {'min': 0.0, 'max': 0.0, 'avg': 0.0, 'median': 0.0, 'count': 0}
+                sorted_counts = sorted(counts)
+                return {
+                    'min': float(sorted_counts[0]),
+                    'max': float(sorted_counts[-1]),
+                    'avg': sum(sorted_counts) / len(sorted_counts),
+                    'median': float(sorted_counts[len(sorted_counts) // 2]),
+                    'count': len(sorted_counts)
+                }
+            
+            return {
+                'lookup': calc_stats(self.rpc_calls_per_operation.get('lookup', deque())),
+                'put': calc_stats(self.rpc_calls_per_operation.get('put', deque())),
+                'get': calc_stats(self.rpc_calls_per_operation.get('get', deque())),
+                'delete': calc_stats(self.rpc_calls_per_operation.get('delete', deque())),
+                'stabilization': calc_stats(self.rpc_calls_per_operation.get('stabilization', deque()))
+            }
+    
+    def get_failure_recovery_stats(self) -> Dict[str, Dict[str, float]]:
+        """
+        Get statistics on failure recovery times.
+        
+        Returns:
+            Dictionary with failure recovery statistics
+        """
+        with self.lock:
+            def calc_stats(times: deque) -> Dict[str, float]:
+                if not times:
+                    return {'min': 0.0, 'max': 0.0, 'avg': 0.0, 'median': 0.0, 'count': 0}
+                sorted_times = sorted(times)
+                return {
+                    'min': sorted_times[0],
+                    'max': sorted_times[-1],
+                    'avg': sum(sorted_times) / len(sorted_times),
+                    'median': sorted_times[len(sorted_times) // 2],
+                    'count': len(sorted_times)
+                }
+            
+            return {
+                'recovery_time': calc_stats(self.failure_recovery_durations),
+                'failures_detected': len(self.failure_detection_times),
+                'recoveries_completed': len(self.failure_recovery_times)
+            }
+    
     def get_summary(self) -> Dict:
         """
         Get a comprehensive summary of all metrics.
@@ -230,7 +327,9 @@ class MetricsTracker:
             },
             'churn_rate': self.get_churn_rate(),
             'failure_rate': self.get_failure_rate(),
-            'latency_stats': self.get_latency_stats()
+            'latency_stats': self.get_latency_stats(),
+            'rpc_calls_per_operation': self.get_rpc_calls_per_operation(),
+            'failure_recovery': self.get_failure_recovery_stats()
         }
     
     def _format_uptime(self, seconds: float) -> str:
@@ -269,5 +368,10 @@ class MetricsTracker:
             self.total_lookups = 0
             self.total_rpc_calls = 0
             self.total_stabilizations = 0
+            for op_rpcs in self.rpc_calls_per_operation.values():
+                op_rpcs.clear()
+            self.failure_detection_times.clear()
+            self.failure_recovery_times.clear()
+            self.failure_recovery_durations.clear()
             self.start_time = time.time()
 

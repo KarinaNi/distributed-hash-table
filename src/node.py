@@ -241,11 +241,11 @@ class ChordNode:
                     rpc_duration = time.time() - rpc_start
                     self.metrics.record_rpc_time(rpc_duration, success=False)
                 self.log(f"Error in stabilize: {e}", 1)
-            
+                    
             # Receive files from predecessor if predecessor changed
             if self.predecessor() >= 0 and self.predecessor() in self.id_to_chordnode_map:
                 self.receive_files_from_predecessor(self.predecessor())
-            
+                
             # Update node count in metrics
             self.metrics.update_node_count(len(self.id_to_chordnode_map))
         
@@ -283,21 +283,21 @@ class ChordNode:
             return
         
         # Calculate finger target: finger[i] points to successor of (node_id + 2^(i-1))
-            finger_id = (self.node_id + pow(2, i-1)) % (self.max_id + 1)
+        finger_id = (self.node_id + pow(2, i-1)) % (self.max_id + 1)
         
-            try:
-                succ = self.find_successor(finger_id)
-                if succ:
-                    succ_id = hashing.get_node_id(succ.ip, succ.port, self.m)
-                    if succ_id in self.id_to_chordnode_map:
-                        old_finger = self.finger_table.get(i, -1)
-                        self.finger_table[i] = succ_id
-                        if old_finger != succ_id:
-                            self.log(f"Fixed finger[{i}] = {succ_id} (target: {finger_id})", 2)
-                else:
-                    self.log(f"Warning: finger[{i}] successor {succ_id} not in map", 2)
-            except Exception as e:
-                self.log(f"Error fixing finger[{i}]: {e}", 2)
+        try:
+            succ = self.find_successor(finger_id)
+            if succ:
+                succ_id = hashing.get_node_id(succ.ip, succ.port, self.m)
+                if succ_id in self.id_to_chordnode_map:
+                    old_finger = self.finger_table.get(i, -1)
+                    self.finger_table[i] = succ_id
+                    if old_finger != succ_id:
+                        self.log(f"Fixed finger[{i}] = {succ_id} (target: {finger_id})", 2)
+            else:
+                self.log(f"Warning: finger[{i}] successor {succ_id} not in map", 2)
+        except Exception as e:
+            self.log(f"Error fixing finger[{i}]: {e}", 2)
     
     def check_predecessor(self):
         # FIX: Implement predecessor failure detection
@@ -307,7 +307,11 @@ class ChordNode:
         if self.predecessor() not in self.id_to_chordnode_map:
             self.log(f"Predecessor {self.predecessor()} not in map, removing", 1)
             old_pred = self.predecessor()
+            failure_detection_time = time.time()
+            self.metrics.record_failure_detection()
             self.set_predecessor(-1)
+            # Recovery is immediate in this case
+            self.metrics.record_failure_recovery(failure_detection_time)
             return
         
         try:
@@ -315,7 +319,9 @@ class ChordNode:
             pred_node = self.id_to_chordnode_map[self.predecessor()]
             pred_node.proxy.get_successor_node(self.node_id)
         except Exception as e:
-            # Predecessor has failed
+            # Predecessor has failed - record detection time
+            failure_detection_time = time.time()
+            self.metrics.record_failure_detection()
             self.log(f"Predecessor {self.predecessor()} has failed: {e}", 1)
             old_pred = self.predecessor()
             self.rm(old_pred)
@@ -323,6 +329,8 @@ class ChordNode:
             # Record node failure in metrics
             self.metrics.record_node_failure()
             self.metrics.update_node_count(len(self.id_to_chordnode_map))
+            # Record recovery time (recovery is immediate after removing failed node)
+            self.metrics.record_failure_recovery(failure_detection_time)
 
     def closest_preceeding_node_id(self, node_id) -> int:
         """
@@ -346,20 +354,25 @@ class ChordNode:
         return self.node_id
     
     def find_successor(self, node_id) -> ChordNode_Entry:
+        rpc_count = 0  # Track RPC calls for this operation
         with self._time_operation('lookup'):
             # FIX: Handle circular ID space and self lookup
             if node_id == self.node_id:
+                self.metrics.record_rpc_calls_for_operation('lookup', rpc_count)
                 return self.addr
                 
             # FIX: Use circular comparison
             if self.is_in_range(node_id, self.node_id, self.successor(), include_end=True):
                 if self.successor() >= 0 and self.successor() in self.id_to_chordnode_map:
+                    self.metrics.record_rpc_calls_for_operation('lookup', rpc_count)
                     return self.id_to_chordnode_map[self.successor()]
                 else:
+                    self.metrics.record_rpc_calls_for_operation('lookup', rpc_count)
                     return self.addr
             else:
                 n_prime = self.closest_preceeding_node_id(node_id)
                 if (n_prime == self.node_id): 
+                    self.metrics.record_rpc_calls_for_operation('lookup', rpc_count)
                     return self.addr
                 if n_prime in self.id_to_chordnode_map:
                     try:
@@ -367,14 +380,19 @@ class ChordNode:
                         rpc_start = time.time()
                         succ_dict = self.id_to_chordnode_map[n_prime].proxy.find_successor_rpc(node_id)
                         rpc_duration = time.time() - rpc_start
+                        rpc_count += 1
                         self.metrics.record_rpc_time(rpc_duration, success=True)
                         succ = ChordNode_Entry(succ_dict['ip'], succ_dict['port'])
+                        self.metrics.record_rpc_calls_for_operation('lookup', rpc_count)
                         return succ
                     except Exception as e:
                         rpc_duration = time.time() - rpc_start if 'rpc_start' in locals() else 0
+                        rpc_count += 1
                         self.metrics.record_rpc_time(rpc_duration, success=False)
                         self.log(f"Error in find_successor RPC: {e}", 1)
+                        self.metrics.record_rpc_calls_for_operation('lookup', rpc_count)
                         return self.addr
+                self.metrics.record_rpc_calls_for_operation('lookup', rpc_count)
                 return self.addr
     
     # FIX: Add find_successor that returns dict for RPC
@@ -486,7 +504,7 @@ class ChordNode:
     
     def _get_key_hash(self, key: str) -> int:
         """Hash a file key to get its node ID"""
-        return int(hashing.get_m_bit_hash(key, self.m))
+        return hashing.get_key_id(key, self.m)
     
     def put_file(self, key: str, data: str) -> bool:
         """
@@ -495,6 +513,7 @@ class ChordNode:
         and replicas are stored on R successor nodes.
         """
         start_time = time.time()
+        rpc_count = 0  # Track RPC calls for this operation
         key_id = self._get_key_hash(key)
         self.log(f"Putting file with key='{key}' (hash={key_id})", 1)
         
@@ -535,23 +554,27 @@ class ChordNode:
                     self.log(f"Responsible node {responsible_node_id} not in map", 0)
                     return False
             
-            # Create replicas on successor nodes
-            self._create_replicas(key, data, key_id, responsible_node_id)
+            # Create replicas on successor nodes (this may make additional RPC calls)
+            replica_rpc_count = self._create_replicas(key, data, key_id, responsible_node_id)
+            rpc_count += replica_rpc_count
             
             # Record metrics
             duration = time.time() - start_time
             self.metrics.record_file_op_time('put', duration, success=True)
+            self.metrics.record_rpc_calls_for_operation('put', rpc_count)
             return True
         except Exception as e:
             self.log(f"Error in put_file: {e}", 0)
             duration = time.time() - start_time
             self.metrics.record_file_op_time('put', duration, success=False)
+            self.metrics.record_rpc_calls_for_operation('put', rpc_count)
             return False
     
-    def _create_replicas(self, key: str, data: str, key_id: int, responsible_node_id: int):
-        """Create replicas on R successor nodes"""
+    def _create_replicas(self, key: str, data: str, key_id: int, responsible_node_id: int) -> int:
+        """Create replicas on R successor nodes. Returns number of RPC calls made."""
         current_node_id = responsible_node_id
         replicas_created = 0
+        rpc_count = 0
         
         for i in range(self.replica_count):
             # Find next successor
@@ -565,9 +588,16 @@ class ChordNode:
                 # Get successor of current node
                 if current_node_id in self.id_to_chordnode_map:
                     try:
+                        rpc_start = time.time()
                         succ_dict = self.id_to_chordnode_map[current_node_id].proxy.get_successor_node(self.node_id)
+                        rpc_duration = time.time() - rpc_start
+                        rpc_count += 1
+                        self.metrics.record_rpc_time(rpc_duration, success=True)
                         current_node_id = hashing.get_node_id(succ_dict['ip'], succ_dict['port'], self.m)
                     except Exception as e:
+                        rpc_duration = time.time() - rpc_start if 'rpc_start' in locals() else 0
+                        rpc_count += 1
+                        self.metrics.record_rpc_time(rpc_duration, success=False)
                         self.log(f"Error getting successor for replica: {e}", 1)
                         break
                 else:
@@ -600,6 +630,8 @@ class ChordNode:
         
         if replicas_created < self.replica_count:
             self.log(f"Warning: Only created {replicas_created}/{self.replica_count} replicas", 1)
+        
+        return rpc_count
     
     def get_file(self, key: str) -> str:
         """
@@ -641,20 +673,29 @@ class ChordNode:
             self.metrics.record_file_op_time('get', duration, success=False)
             return None
     
-    def _get_from_replicas(self, key: str, key_id: int) -> str:
-        """Try to get file from replica nodes"""
+    def _get_from_replicas(self, key: str, key_id: int) -> tuple[int, str]:
+        """Try to get file from replica nodes. Returns (rpc_count, result)."""
+        rpc_count = 0
         # Check local replicas first
         if key_id in self.file_storage:
-            return self.file_storage[key_id]['data']
+            return (rpc_count, self.file_storage[key_id]['data'])
         
         # Try successor nodes
         if self.successor() >= 0 and self.successor() in self.id_to_chordnode_map:
             try:
-                return self.id_to_chordnode_map[self.successor()].proxy.get_file_rpc(key, key_id)
+                rpc_start = time.time()
+                result = self.id_to_chordnode_map[self.successor()].proxy.get_file_rpc(key, key_id)
+                rpc_duration = time.time() - rpc_start
+                rpc_count += 1
+                self.metrics.record_rpc_time(rpc_duration, success=True)
+                return (rpc_count, result)
             except:
+                rpc_duration = time.time() - rpc_start if 'rpc_start' in locals() else 0
+                rpc_count += 1
+                self.metrics.record_rpc_time(rpc_duration, success=False)
                 pass
         
-        return None
+        return (rpc_count, None)
     
     def delete_file(self, key: str) -> bool:
         """
@@ -700,8 +741,9 @@ class ChordNode:
             self.metrics.record_file_op_time('delete', duration, success=False)
             return False
     
-    def _delete_replicas(self, key: str, key_id: int):
-        """Delete replicas from successor nodes"""
+    def _delete_replicas(self, key: str, key_id: int) -> int:
+        """Delete replicas from successor nodes. Returns number of RPC calls made."""
+        rpc_count = 0
         # Delete local replica if exists
         if key_id in self.file_storage and self.file_storage[key_id].get('is_replica', False):
             del self.file_storage[key_id]
