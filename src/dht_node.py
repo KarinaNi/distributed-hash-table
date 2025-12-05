@@ -381,6 +381,8 @@ class DHTNode(ChordNodeBase):
     def get_primary_keys(self) -> list:
         return [k for k in self.data_store.keys() if k not in self.replicas]
 
+    # FIXME: it is currently possible for some replicas to become "dangling" and thus can't be cleaned up on delete.
+    # however, they will not persist since replicas are removed after nodes are closed, so it's ok
     def remove_replica_files(self, paths:list[str]) -> None:
         # paths = [path for path in paths if (hashing.get_key_id(path, self.m) in self.replicas and path in self.data_store)]
         self.move_to_cache(paths, copy=False)
@@ -509,9 +511,10 @@ class DHTNode(ChordNodeBase):
             key = path_to_key(f, self.m)
 
             if (not os.path.isdir(f)):
-                self.cache[get_base_path(f)] = fget(f)
-                if not copy:
-                    os.remove(f)
+                if (os.path.isfile(f)):
+                    self.cache[get_base_path(f)] = fget(f)
+                    if not copy:
+                        os.remove(f)
                 with self.lock:
                     if key in self.data_store and not copy: 
                         del self.data_store[key]
@@ -541,7 +544,7 @@ class DHTNode(ChordNodeBase):
                     self.log(f"Moved path {f} back to data_store, dropping cache entry...", 1)
                 del self.cache[f]  # either way, the file is back in data_dir now, and to maintain a small-ish cache, we are not keeping it around.
             else:
-                self.log(f"Couldn't fetch path {f}, it is no longer in the cache...", 0)
+                self.log(f"Couldn't fetch path {f}, it is no longer in the cache {'(but it is in data_store)' if f in self.data_store.values() else ''}...", 0)
 
     # ========== chord_base overrides ========== #
 

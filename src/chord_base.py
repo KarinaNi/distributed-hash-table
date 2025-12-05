@@ -160,7 +160,7 @@ class ChordNodeBase:
             
             # either add ID to list, or skip over the ref_id to get its successor if we couldn't reach it
             if (succ_node_id < 0 or not self.can_reach_id(succ_node_id)):
-                ref_id = self.add_node_to_map(self.find_successor(ref_id))  # find the successor to this failed ID
+                ref_id = self.add_node_to_map(self.find_successor(ref_id, allow_rm=False))  # find the successor to this failed ID
             else:
                 succ_list.append(succ_node_id)
                 ref_id = succ_node_id
@@ -195,7 +195,7 @@ class ChordNodeBase:
                     break
             
             if new_entry == -1:
-                new_addr = self.find_successor(node_id)
+                new_addr = self.find_successor(node_id, allow_rm=False)
                 new_entry = hashing.get_node_id(*(new_addr.get()), self.m)  # try getting the successor the hard way
             if not self.can_reach_id(new_entry) or new_entry == node_id:
                 new_entry = -1
@@ -213,7 +213,7 @@ class ChordNodeBase:
                 # nobody in our list was alive?? :(
                 self.successor_list.clear()
         else:
-            new_addr = self.find_successor(node_id)
+            new_addr = self.find_successor(node_id, allow_rm=False)
             new_entry = hashing.get_node_id(*(new_addr.get()), self.m)  # get old node's successor
         
         if not self.can_reach_id(new_entry) or new_entry == node_id:
@@ -516,7 +516,7 @@ class ChordNodeBase:
         return self.get_addr_from_id(ret_id)
 
     
-    def find_predecessor(self, node_id) -> dict:
+    def find_predecessor(self, node_id, allow_rm) -> dict:
         n_prime = self.predecessor()
         n_prime_succ = self.node_id
         tried = set()
@@ -549,7 +549,8 @@ class ChordNodeBase:
                 n_prime_succ:int = self.id_to_chordnode_map[n_prime].proxy.successor()  # type: ignore
             except SIX_HORSEMEN_OF_CONN_ERRORS as e:
                 print(f"Failure during find_predecessor: {e}.")
-                # self.rm(n_prime)  # since the RPC calls are done on n_prime
+                if allow_rm:
+                    self.rm(n_prime)  # since the RPC calls are done on n_prime
                 return {}
             except Exception as e:
                 print(f"find_predecessor(): unknown exception: {e}")
@@ -561,13 +562,13 @@ class ChordNodeBase:
     # find the smallest successor of the given node_id. return your own successor if 
     # node_id is between yours and the successor's. if successor is smaller than node_id,
     # we find the closest preceeding node in our finger table and pass it off to them.
-    def find_successor(self, node_id) -> SockAddr:
-        ret = self.do_find_successor(node_id)
+    def find_successor(self, node_id, allow_rm:bool=True) -> SockAddr:
+        ret = self.do_find_successor(node_id, allow_rm)
         self.log(f"find_successor() result = {ret.get()}", 3)
         return ret
 
-    def do_find_successor(self, node_id) -> SockAddr:
-        n_prime_dict = self.find_predecessor(node_id)
+    def do_find_successor(self, node_id, allow_rm:bool) -> SockAddr:
+        n_prime_dict = self.find_predecessor(node_id, allow_rm=False)
         
         if not len(n_prime_dict): 
             return self.addr
@@ -626,7 +627,7 @@ class ChordNodeBase:
 
     def update_others(self) -> None:
         for i in range(1, self.m+1):
-            p = self.find_predecessor((self.node_id - pow(2, i-1)) % self.max_id)
+            p = self.find_predecessor((self.node_id - pow(2, i-1)) % self.max_id, allow_rm=False)
             if len(p):
                 p_id = self.add_node_from_dict(p)
                 if self.can_reach_id(p_id):
