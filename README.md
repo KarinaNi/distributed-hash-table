@@ -332,6 +332,8 @@ chord> latency
 - ✅ Churn rate tracking (node joins/leaves/failures per second)
 - ✅ Failure rate tracking (RPC and file operation failures)
 - ✅ Latency statistics for all operations (lookups, RPC calls, file ops, stabilization)
+- ✅ RPC calls per operation tracking (lookup, put, get, delete, stabilization)
+- ✅ Failure recovery time tracking (detection to recovery duration)
 - ✅ Operation counters (total lookups, RPC calls, stabilizations)
 - ✅ Network state tracking (current/max nodes seen, uptime)
 - ✅ Rolling window statistics (configurable sample window)
@@ -370,7 +372,9 @@ chord> latency
 - **Churn Rate**: Tracks rate of node joins, leaves, and failures over time windows
 - **Failure Rate**: Monitors RPC call failures and file operation failures
 - **Latency Tracking**: Measures operation times for lookups, RPC calls, file operations, and stabilization
-- **Statistics**: Provides min, max, average, and median latencies for each operation type
+- **RPC Calls Per Operation**: Tracks number of RPC calls made during each operation type
+- **Failure Recovery Time**: Measures time from failure detection to recovery completion
+- **Statistics**: Provides min, max, average, and median values for all metrics
 - **Network Monitoring**: Tracks current and maximum nodes seen, uptime, and operation counts
 
 ## Troubleshooting
@@ -409,6 +413,8 @@ The metrics system tracks:
 - **Churn Rate**: Rate at which nodes join, leave, or fail (nodes/second)
 - **Failure Rate**: Percentage of failed RPC calls and file operations
 - **Latency**: Operation times for lookups, RPC calls, file operations, and stabilization
+- **RPC Calls Per Operation**: Number of RPC calls made during each operation type
+- **Failure Recovery Time**: Time from failure detection to recovery completion
 - **Operation Counts**: Total number of lookups, RPC calls, and stabilizations
 - **Network State**: Current and maximum nodes seen, node uptime
 
@@ -426,6 +432,8 @@ Displays:
 - Churn rate (joins/leaves/failures per second)
 - Failure rates (RPC and file operations)
 - Latency statistics (min, max, avg, median) for all operations
+- RPC calls per operation statistics
+- Failure recovery time statistics
 
 #### Churn Rate
 
@@ -492,6 +500,34 @@ Statistics include:
 - **Median**: Middle value of all operations
 - **Count**: Number of samples collected
 
+#### RPC Calls Per Operation
+
+Tracks the number of RPC calls made during each operation:
+- **Lookup Operations**: RPC calls needed to find a successor
+- **File Operations**: RPC calls for put, get, and delete operations
+- **Stabilization**: RPC calls during stabilization cycles
+
+This metric helps understand:
+- Network efficiency (fewer RPCs = more efficient)
+- Operation complexity (how many nodes are contacted)
+- Performance optimization opportunities
+
+Statistics include min, max, average, and median RPC calls per operation type.
+
+#### Failure Recovery Time
+
+Measures the time from when a failure is detected until recovery is complete:
+- **Failure Detection**: When a node failure is detected (e.g., in finger table)
+- **Recovery Completion**: When the system has recovered (e.g., removed failed node, updated tables)
+- **Recovery Duration**: Time between detection and completion
+
+This metric helps understand:
+- System resilience (how quickly it recovers from failures)
+- Network stability (faster recovery = more stable)
+- Fault tolerance effectiveness
+
+Statistics include min, max, average, and median recovery times, plus counts of failures detected and recoveries completed.
+
 ### Metrics Collection
 
 Metrics are automatically collected during normal operation:
@@ -507,6 +543,8 @@ Remote nodes can query metrics via RPC:
 - `get_churn_rate_rpc(window_seconds)` - Get churn rate for time window
 - `get_failure_rate_rpc()` - Get failure rate statistics
 - `get_latency_stats_rpc()` - Get latency statistics
+- `get_rpc_calls_per_operation_rpc()` - Get RPC calls per operation statistics
+- `get_failure_recovery_stats_rpc()` - Get failure recovery time statistics
 
 ### Example Metrics Output
 
@@ -547,7 +585,24 @@ Latency Statistics (ms):
     Min: 0.89ms, Max: 12.34ms
     Avg: 3.21ms, Median: 2.78ms
     Samples: 128
-  ...
+
+RPC Calls Per Operation:
+  Lookup:
+    Min: 0.0, Max: 3.0
+    Avg: 1.2, Median: 1.0
+    Samples: 45
+  Put:
+    Min: 1.0, Max: 5.0
+    Avg: 2.5, Median: 2.0
+    Samples: 15
+
+Failure Recovery:
+  Recovery Time:
+    Min: 10.5ms, Max: 250.3ms
+    Avg: 85.2ms, Median: 75.0ms
+    Samples: 8
+  Failures Detected: 8
+  Recoveries Completed: 8
 ============================================================
 ```
 
