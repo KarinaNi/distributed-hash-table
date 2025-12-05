@@ -221,7 +221,7 @@ def parse_command(cmd_str:str, node_runners:dict[int,ChordNodeRunner], args):
                     print("Usage: find")
                     return
                 
-                target_id = node_name
+                target_id = node.node_id
                 print(f"Finding successor for node ID {target_id}...")
                 succ = node.find_successor(target_id)
                 succ_id = hashing.get_node_id(succ.ip, succ.port, node.m)
@@ -246,6 +246,16 @@ def parse_command(cmd_str:str, node_runners:dict[int,ChordNodeRunner], args):
                 fpath = cmd[1]
                 print(f"Putting file '{fpath}'...")
                 if node.put_external_path(fpath):
+                    print(f"Success.")
+                else:
+                    print(f"Failed.")
+
+            elif action == "remove" or action == "del":
+                if len(cmd) != 2:
+                    print(f"Usage: del <path>")
+                fpath = cmd[1]
+                print(f"Deleting file {fpath}...")
+                if node.remove(fpath):
                     print(f"Success.")
                 else:
                     print(f"Failed.")

@@ -22,6 +22,7 @@ class DHTNode(ChordNodeBase):
 
         self.cache:dict[str,str] = {}  # basepath to contents, stored in memory (for fast access, storing in-flight files)
         self.lock = Lock()
+        self.nodes_with_replicas = set()
 
         os.makedirs(self.data_dir, exist_ok=True)
         self.reset_data_store()
@@ -90,21 +91,18 @@ class DHTNode(ChordNodeBase):
         new_path = os.path.join(self.data_dir, path)
         self.log(f"store(): new path = {new_path}", 2)
 
-        # FIXME: THIS IS A *TERRIBLE* SOLUTION FOR CHECKING IF WE NEED TO UPDATE THE 
-        # FILE CONTENTS. GENUINELY UNFATHOMABLY AWFUL. IT IS HERE BECAUSE I WANT THINGS 
-        # TO WORK NO MATTER HOW BAD. BUT BY GOD DO WE NEED SOMETHING BETTER THAN THIS
-        if not ((os.path.isfile(new_path)) and fget(new_path) == contents):
+        if contents:
             # update file contents if given (very not efficient method)
             if not fput(new_path, contents):
                 self.log(f"Failed writing contents to path {new_path}", 0)
-        else:
-            with self.lock:
-                self.data_store[int(key)] = new_path
-            # not only do we know the file is in data_dir, we also know that this entry is now invalid,
-            # so we drop it.
-            if path in self.cache:
-                del self.cache[path]
-            self.log(f"Stored file {new_path} with key {key}", 1)
+            
+        with self.lock:
+            self.data_store[int(key)] = new_path
+        # not only do we know the file is in data_dir, we also know that this entry is now invalid,
+        # so we drop it.
+        if path in self.cache:
+            del self.cache[path]
+        self.log(f"Stored file {new_path} with key {key}", 1)
 
         return key,new_path
 
@@ -124,7 +122,7 @@ class DHTNode(ChordNodeBase):
         self.replicate_to_successors(new_path, contents, lamport_ts=ts, origin_node_id=self.node_id)
         return True
     
-
+    # FIXME: TIMESTAMPS ARE VERY WONKY
     def store_replica(self, path: str, contents: str, lamport_ts: int, origin_node_id: int) -> bool:
         """
         Store a replica of a file locally, resolving conflicts with Lamport timestamps.
@@ -139,7 +137,7 @@ class DHTNode(ChordNodeBase):
             self.replicas.append(key)
 
         # What do we currently know about this key?
-        current_ts = self.lamport_map.get(key, None)
+        current_ts = self.lamport_map.get(key, None) if key in self.data_store else None
 
         # CASE 1: We have no local version yet → always accept
         if current_ts is None:
@@ -212,19 +210,21 @@ class DHTNode(ChordNodeBase):
         # We want r-1 replicas, and we skip the first entry if that is *ourself*
         # depending on how you define successor_list. If successor_list never
         # includes self, just take the first (r-1) entries.
-        max_replicas = max(0, self.r - 1)
+        max_replicas = max(0, self.r)
 
         # Defensive slice so we don't overrun the list
-        candidates = succ_ids[:max_replicas]
+        candidates = self.successor_list#succ_ids[:max_replicas]
+        self.log(f"Candidates for replication: {candidates}", 2)
 
         for sid in candidates:
-            if sid < 0 or not self.can_reach_id(sid):
+            if not self.can_reach_id(sid):
                 continue
 
             proxy = self.id_to_chordnode_map[sid].proxy
 
             try:
                 proxy.store_replica(path, contents, lamport_ts, origin_node_id)
+                self.nodes_with_replicas.add(sid)
                 self.log(
                     f"Replicated path '{path}' to node {sid} "
                     f"(lamport={lamport_ts}, origin={origin_node_id})",
@@ -350,6 +350,10 @@ class DHTNode(ChordNodeBase):
         contents = fget(path_not_trimmed, allow_invalid_path=False)
         return self.put(path, contents)
 
+
+    def has_keys(self, keys_to_find) -> list:
+        return [k for k in keys_to_find if k in self.data_store]
+
     # called via RPC with a list of path, contents to store in our data_store.
     # paths should be "base" paths (i.e., without the "CHORD_ROOT" prefix), however,
     # path_to_key will sanitize it if not
@@ -368,6 +372,20 @@ class DHTNode(ChordNodeBase):
         return failed_paths
 
 
+    def absorb_replica_files(self, batch:dict, ts, origin) -> None:
+        for path, contents in batch.items():
+            self.log(f"Absorbing replica '{path}'...", 2)
+            self.store_replica(path, contents, ts, origin)
+
+
+    def get_primary_keys(self) -> list:
+        return [k for k in self.data_store.keys() if k not in self.replicas]
+
+    def remove_replica_files(self, paths:list[str]) -> None:
+        # paths = [path for path in paths if (hashing.get_key_id(path, self.m) in self.replicas and path in self.data_store)]
+        self.move_to_cache(paths, copy=False)
+
+
     def load_local_files_batch(self, keys) -> dict[str,str]:
         paths_to_contents = {}
         for key in keys:
@@ -377,6 +395,23 @@ class DHTNode(ChordNodeBase):
                     paths_to_contents[get_base_path(self.data_store[key])] = contents
         return paths_to_contents
 
+
+    # replicate all primary files to the target node (does not check if the target is a successor)
+    def replicate_all_to(self, target_id) -> bool:
+        if not self.can_reach_id(target_id): return False
+
+        keys = self.get_primary_keys()
+        files_to_replicate = self.load_local_files_batch(keys)
+        ts = self.bump_lamport()
+
+        try:
+            self.id_to_chordnode_map[target_id].proxy.absorb_replica_files(files_to_replicate, ts, self.node_id)
+            self.nodes_with_replicas.add(target_id)
+        except Exception as e:
+            self.log(f"Failed trying to replicate all to node {target_id}: {e}", 0)
+            return False
+        return True 
+    
 
     def sync_data_store(self):
         self.log(f"Syncing data_store...", 3)
@@ -422,6 +457,47 @@ class DHTNode(ChordNodeBase):
             self.log(f"Got files {list(files.keys())} for ID {self.successor()}", 3)
         
         return files
+    
+
+    def remove_primary(self, path:str) -> bool:
+        key = hashing.get_key_id(path, self.m)
+
+        if key in self.get_primary_keys():
+            for n in self.nodes_with_replicas:
+                if self.can_reach_id(n):
+                    try:
+                        self.id_to_chordnode_map[n].proxy.remove_replica_files([path])
+                        self.log(f"Removed replica of '{path}' from node {n}...", 2)
+                    except SIX_HORSEMEN_OF_CONN_ERRORS as e:
+                        self.log(f"Error while removing replica: {e}", 0)
+            self.move_to_cache([path], copy=False)
+            self.log(f"Removed file '{path}'", 1)
+            return True
+        return False
+
+
+    def remove(self, path:str) -> bool:
+        key = hashing.get_key_id(path, self.m)
+
+        succ = self.find_successor(key)
+        succ_id = hashing.get_node_id(succ.ip, succ.port, self.m)
+        self.log(f"Got successor to remove from == {succ_id}", 1)
+        self.add_node_to_map(SockAddr(succ.ip, succ.port))
+
+        # Case 1 — this node is the primary
+        if succ_id == self.node_id:
+            return self.remove_primary(path)
+            # return self.get_from_local(key_id, update_cache=True)
+        else:
+            # Case 2 — attempt to read from successor node
+            try:
+                return self.id_to_chordnode_map[succ_id].proxy.remove_primary(path) # type: ignore
+            except SIX_HORSEMEN_OF_CONN_ERRORS as e:
+                self.log(f"Primary node {succ_id} unreachable: {e}", 1)
+                return False
+
+
+
 
     # ========== cache management ========== #
 
@@ -470,12 +546,10 @@ class DHTNode(ChordNodeBase):
     # ========== chord_base overrides ========== #
 
     # add logic to pull files from predecessor and push to successor
-    # TODO: ADD NEW REPLICAS IF A SUCCESSOR LEAVES
     def stabilize(self) -> None:
         super().stabilize()
         self.sync_data_store()
 
-        # FIXME: REPLICATION/MODIFIED FILES ARE NOT HANDLED YET!!
         # push files/keys to successor
         if (self.check_alive_else_rm(self.successor())):
             self.log(f"Trying to push files...",3)
@@ -491,7 +565,42 @@ class DHTNode(ChordNodeBase):
                     self.log(f"couldn't move files to successor: {e}", 0)
                     failed_paths:list[str] = list(files_to_move.keys())
                 self.fetch_from_cache(failed_paths)  # return files that couldn't be transferred back into local storage
-        # TODO: ENSURE THAT ALL SUCCESSORS ON LIST (IF r > 0) HAVE REPLICAS, IDEALLY NOT BY RE-SENDING THE FILE EVERY STABILIZE 
+
+        # if a node isn't on our successor list anymore, we can drop their replicas
+        if self.r > 0:
+            self.log(f"Nodes with replicas: {self.nodes_with_replicas}", 1)
+            # works in theory. RPC seems to bug out a little tho
+            remove_nodes = [n for n in self.nodes_with_replicas if n not in self.successor_list and self.can_reach_id(n)]
+
+            primary_keys = self.get_primary_keys()
+            primary_files = self.load_local_files_batch(primary_keys)
+            ts = self.bump_lamport()  # FIXME
+
+            if len(primary_keys):
+                self.log(f"Removing replicas from {remove_nodes}", 1)
+                for n in remove_nodes:
+                    try:
+                        self.id_to_chordnode_map[n].proxy.remove_replica_files(list(primary_files.keys()))
+                        self.nodes_with_replicas.remove(n)
+                    except SIX_HORSEMEN_OF_CONN_ERRORS as e:
+                        self.log(f"Error when trying to remove replicas: {e}", 0)
+                
+                # add_nodes = [n for n in self.successor_list if n not in self.nodes_with_replicas and self.can_reach_id(n)]
+
+                # self.log(f"Adding replicas to {add_nodes}", 1)
+                for n in self.successor_list:
+                    try:
+                        # this code is genuinely revolting
+                        has_keys:list = self.id_to_chordnode_map[n].proxy.has_keys(primary_keys)  #type: ignore
+                        needs_keys:list = [k for k in primary_keys if k not in has_keys]
+                        needs_paths:list = [path for key,path in primary_files.items() if key in needs_keys]
+                        files_to_replicate = {p:c for p,c in primary_files.items() if p in needs_paths}
+                        self.log(f"To replicate to {n}: {needs_paths}", 1)
+
+                        self.id_to_chordnode_map[n].proxy.absorb_replica_files(files_to_replicate, ts, self.node_id)
+                        self.nodes_with_replicas.add(n)
+                    except SIX_HORSEMEN_OF_CONN_ERRORS as e:
+                        self.log(f"Error when trying to add replicas: {e}", 0)
 
 
     def leave(self):
