@@ -379,7 +379,7 @@ Examples:
             print("Join completed.")
         else:
             print("\nCreating new ring...")
-            node.create(int(args.m), 0)  # r comes from node's default
+            node.create(int(args.m), 2)  
             print("Ring created.")
         
         if not args.no_auto_stabilize:
