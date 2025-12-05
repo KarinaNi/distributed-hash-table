@@ -330,7 +330,8 @@ class DHTNode(ChordNodeBase):
                 return self.cache[path]  # saves us a trip to disk!
             
             value = fget(path)
-            self.log(f"Retrieved {replica_str} path '{path}' with contents of length '{len(value)}'. {(" updating cache..." if update_cache else "")}", 1)
+            cache_msg = " updating cache..." if update_cache else ""
+            self.log(f"Retrieved {replica_str} path '{path}' with contents of length '{len(value)}'.{cache_msg}", 1)
 
             if update_cache:
                 self.move_to_cache([path], copy=True)  # cache this, it's a recent access
@@ -659,3 +660,30 @@ class DHTNode(ChordNodeBase):
             s += f"{key}: {path}" + (" (replica)" if key in self.replicas else "") + "\n"
         s += f"Cache size = {len(self.cache)}\n"
         return s
+    
+    # RPC methods for test compatibility
+    def put_file(self, key: str, data: str) -> bool:
+        """RPC method to store a file (compatibility with test_correctness.py)"""
+        return self.put(key, data)
+    
+    def list_files(self) -> list:
+        """RPC method to list files (compatibility with test_correctness.py)"""
+        files = []
+        for key_id, path in self.data_store.items():
+            # Extract key from path
+            base_path = get_base_path(path)
+            files.append({
+                'key': base_path,
+                'key_id': key_id,
+                'is_replica': key_id in self.replicas,
+                'timestamp': 0  # DHTNode doesn't track timestamps
+            })
+        return files
+    
+    def validate_finger_table(self) -> bool:
+        """Validate finger table entries"""
+        for i in range(1, self.m + 1):
+            finger_id = self.finger_table.get(i, -1)
+            if finger_id >= 0 and not self.can_reach_id(finger_id):
+                return False
+        return True

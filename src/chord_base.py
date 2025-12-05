@@ -8,7 +8,12 @@ import time
 from convenience import *
 from socket import setdefaulttimeout  # used to set timeout for RPC
 from threading import Lock
-from termcolor import cprint
+try:
+    from termcolor import cprint
+except ImportError:
+    # Fallback if termcolor is not installed
+    def cprint(text, color=None, **kwargs):
+        print(text)
 
 
 T_COLORS = ["red", "yellow", "green", "cyan", "blue", "magenta"]
@@ -719,6 +724,36 @@ class ChordNodeBase:
     #     else:
     #         return self.addr.get_dict()
 
+
+    def validate_finger_table(self) -> bool:
+        """
+        Validate finger table entries.
+        Returns True if all fingers are valid, False otherwise.
+        This is a stub that should be overridden by subclasses.
+        """
+        # Basic validation: check if fingers point to nodes in map
+        for i in range(1, self.m + 1):
+            finger_id = self.finger_table.get(i, -1)
+            if finger_id >= 0 and finger_id not in self.id_to_chordnode_map:
+                return False
+        return True
+    
+    def put_file(self, key: str, data: str) -> bool:
+        """
+        Store a file in the DHT.
+        This is a stub that should be overridden by subclasses.
+        """
+        # Default implementation - should be overridden
+        return False
+    
+    def list_files(self) -> list:
+        """
+        List all files stored on this node.
+        Returns a list of file dictionaries with 'key', 'key_id', 'is_replica', etc.
+        This is a stub that should be overridden by subclasses.
+        """
+        # Default implementation - should be overridden
+        return []
 
     def serve_rpc_stuff(self) -> None:
         # Create server

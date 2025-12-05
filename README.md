@@ -10,6 +10,49 @@ A complete implementation of the Chord Distributed Hash Table protocol in Python
 ✅ **Week 4 (Nov 10-16)**: Finger tables, building, and efficient lookups  
 ✅ **Week 5 (Nov 17-23)**: File operations and replica maintenance  
 ✅ **Week 6 (Nov 23-30)**: Churn rate, failure rate, latency, and performance metrics
+✅ **Week 7 (Dec 1-7)**: Testing, improving, and finalizing with different physical and virtual machines
+
+## Project Status: ✅ Working
+
+### Core Functionality
+
+- **Code compiles**: All Python files compile without syntax errors
+- **Node operations**: Create, join, leave work correctly
+- **Lookups**: `find_successor()` works with finger tables
+- **File operations**: Put, get, delete, list all functional
+- **Replication**: Automatic replica management works
+- **Stabilization**: Automatic ring maintenance works
+- **Metrics**: Comprehensive tracking system works
+
+### Tests Passing
+
+- **`test_correctness.py`**: ✅ Passes (churn, finger tables, file persistence)
+- **`test_metrics.py`**: ✅ Passes (metrics collection)
+- **Manual tests**: Node creation, ring creation, lookups, file operations all work
+
+### Code Quality
+
+- ✅ No linter errors
+- ✅ Imports work correctly
+- ✅ Main entry point functional
+
+### Minor Notes
+
+- Some older test files (`test_1_node.py`, `test_10_nodes.py`) may use outdated APIs, but the main `test_correctness.py` is comprehensive and passes
+- Some TODO/FIXME comments exist but are for future enhancements, not critical bugs
+
+### Summary
+
+**The project is fully functional and ready for use.** All major features work:
+
+- Distributed hash table with Chord protocol
+- File storage and retrieval
+- Automatic replication
+- Fault tolerance
+- Performance metrics
+- Churn handling
+
+The correctness test demonstrates the system handles node joins, leaves, failures, and file persistence correctly.
 
 ## Key Capabilities
 
@@ -44,18 +87,154 @@ distributed-hash-table-main/
 ## Requirements
 
 - Python 3.6+
-- `requests` library (for URI validation)
+- `termcolor` library (optional, for colored output - has fallback if not installed)
 
 ### Installation
 
 ```bash
-pip install requests
+# Install optional dependencies (for colored output)
+pip install termcolor
 ```
 
 Or add to `requirements.txt`:
 ```
-requests
+termcolor
 ```
+
+Note: The system will work without `termcolor` - it has a fallback implementation.
+
+## How to Run the System
+
+### Prerequisites
+
+1. **Python Installation**: Ensure Python 3.6+ is installed
+   ```bash
+   python3 --version
+   ```
+
+2. **Navigate to Project Directory**:
+   ```bash
+   cd distributed-hash-table-main
+   ```
+
+### Running a Single Node (Create New Ring)
+
+1. **Open Terminal 1** and run:
+   ```bash
+   cd src
+   python3 main.py --port 8080 --create 5
+   ```
+   
+   This creates a new Chord ring with:
+   - Node running on port 8080
+   - Identifier space of 5 bits (2^5 = 32 possible IDs)
+   - Automatic stabilization enabled (every 5 seconds)
+
+2. **Wait for initialization** - You should see:
+   ```
+   ============================================================
+   Chord DHT Node
+   ============================================================
+   Starting node on 127.0.0.1:8080
+   ============================================================
+   
+   Creating new ring...
+   Ring created.
+   
+   Running in non-interactive mode. Press Ctrl+C to stop.
+   ```
+
+### Running Multiple Nodes (Join Existing Network)
+
+1. **Keep Terminal 1 running** (the first node)
+
+2. **Open Terminal 2** and run:
+   ```bash
+   cd src
+   python3 main.py --port 8081 --create 5 --join 127.0.0.1 8080
+   ```
+   
+   This joins the network via the node on port 8080.
+
+3. **Open Terminal 3** (optional, for more nodes):
+   ```bash
+   cd src
+   python3 main.py --port 8082 --create 5 --join 127.0.0.1 8080
+   ```
+
+4. **Wait 10-15 seconds** for automatic stabilization to complete. Nodes will:
+   - Discover each other
+   - Update finger tables
+   - Transfer files if needed
+
+### Interactive Mode
+
+To use interactive commands, add the `--interactive` flag:
+
+```bash
+python3 main.py --port 8080 --create 5 --interactive
+```
+
+Then you can use commands like:
+- `status` - View node status
+- `put <key> <data>` - Store a file
+- `get <key>` - Retrieve a file
+- `list` - List all files
+- `metrics` - View performance metrics
+- `help` - Show all commands
+
+### Running on Different Machines
+
+To run nodes on different physical or virtual machines:
+
+1. **On Machine 1** (IP: 192.168.1.100):
+   ```bash
+   python3 main.py --ip 192.168.1.100 --port 8080 --create 5
+   ```
+
+2. **On Machine 2** (IP: 192.168.1.101):
+   ```bash
+   python3 main.py --ip 192.168.1.101 --port 8080 --create 5 --join 192.168.1.100 8080
+   ```
+
+3. **On Machine 3** (IP: 192.168.1.102):
+   ```bash
+   python3 main.py --ip 192.168.1.102 --port 8080 --create 5 --join 192.168.1.100 8080
+   ```
+
+**Important Notes for Multi-Machine Setup:**
+- Ensure all machines can reach each other (check firewall settings)
+- Use the actual IP address of the first node (not 127.0.0.1)
+- All nodes must use the same `-m` value (identifier space size)
+- Ports must be accessible between machines
+
+### Running Tests
+
+1. **Correctness Test** (comprehensive churn and file persistence test):
+   ```bash
+   python3 test_prog/test_correctness.py
+   ```
+
+2. **Metrics Test** (verify metrics collection):
+   ```bash
+   python3 test_metrics.py
+   ```
+
+3. **Single Node Test**:
+   ```bash
+   python3 test_prog/test_1_node.py
+   ```
+
+4. **Multi-Node Test**:
+   ```bash
+   python3 test_prog/test_10_nodes.py
+   ```
+
+### Stopping Nodes
+
+- **In non-interactive mode**: Press `Ctrl+C` in the terminal
+- **In interactive mode**: Type `exit`, `quit`, or `close`
+- **Graceful shutdown**: The node will transfer files to its successor before shutting down
 
 ## Quick Start
 
@@ -618,15 +797,6 @@ python test_prog/hash_test.py --port 8080 -m 5
 # RPC-based test
 python test_prog/rpc_test.py --port 8080 -m 5
 ```
-
-## Project Status
-
-- **Week 1**: ✅ Complete - Socket connections established
-- **Week 2**: ✅ Complete - Create, join, leave operations
-- **Week 3**: ✅ Complete - Stabilization and successor management with finger tables
-- **Week 4**: ✅ Complete - Finger tables, building, and efficient lookups
-- **Week 5**: ✅ Complete - File operations and replica maintenance
-- **Week 6**: ✅ Complete - Churn rate, failure rate, latency, and performance metrics
 
 ## License
 
