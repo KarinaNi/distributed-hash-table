@@ -593,13 +593,13 @@ class DHTNode(ChordNodeBase):
                         # this code is genuinely revolting
                         has_keys:list = self.id_to_chordnode_map[n].proxy.has_keys(primary_keys)  #type: ignore
                         needs_keys:list = [k for k in primary_keys if k not in has_keys]
-                        needs_paths:list = [path for key,path in primary_files.items() if key in needs_keys]
+                        needs_paths:list = [get_base_path(path) for key,path in self.data_store.items() if key in needs_keys]
                         files_to_replicate = {p:c for p,c in primary_files.items() if p in needs_paths}
                         self.log(f"To replicate to {n}: {needs_paths}", 1)
-
-                        self.id_to_chordnode_map[n].proxy.absorb_replica_files(files_to_replicate, ts, self.node_id)
-                        self.nodes_with_replicas.add(n)
-                    except SIX_HORSEMEN_OF_CONN_ERRORS as e:
+                        if len(files_to_replicate):
+                            self.id_to_chordnode_map[n].proxy.absorb_replica_files(files_to_replicate, ts, self.node_id)
+                            self.nodes_with_replicas.add(n)
+                    except Exception as e:
                         self.log(f"Error when trying to add replicas: {e}", 0)
 
 

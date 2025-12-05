@@ -217,11 +217,11 @@ def parse_command(cmd_str:str, node_runners:dict[int,ChordNodeRunner], args):
                 print(f"Node {node_name} closed.")
             
             elif action == "find" or action == "f":
-                if len(cmd) != 1:
-                    print("Usage: find")
+                if len(cmd) != 2:
+                    print("Usage: find <target>")
                     return
                 
-                target_id = node.node_id
+                target_id = int(cmd[1])
                 print(f"Finding successor for node ID {target_id}...")
                 succ = node.find_successor(target_id)
                 succ_id = hashing.get_node_id(succ.ip, succ.port, node.m)

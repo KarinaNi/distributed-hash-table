@@ -245,7 +245,7 @@ class ChordNodeBase:
             node_id = hashing.get_node_id(addr.ip, addr.port, self.m)
 
             if node_id == self.node_id: 
-                self.log(f"Tried to add_node_to_map, but the ID was ours...", 4)
+                self.log(f"Tried to add_node_to_map, but the ID {node_id} was ours...", 4)
                 return self.node_id  # i don't *think* we want our own ID in the map??
             
             if (node_id not in self.id_to_chordnode_map):
@@ -271,7 +271,9 @@ class ChordNodeBase:
 
     # whether the ID can be contacted by us (exists, is not us, and is in our map)
     def can_reach_id(self, node_id) -> bool:
-        return node_id >= 0 and node_id in self.id_to_chordnode_map and node_id != self.node_id 
+        can_reach = node_id >= 0 and node_id in self.id_to_chordnode_map and node_id != self.node_id 
+        self.log(f"Can reach ID {node_id} = {can_reach}", 4)
+        return can_reach
     
     # check if ID is valid and remove if not.
     # return True if node is alive.
@@ -430,10 +432,10 @@ class ChordNodeBase:
                 succ = self.find_successor(finger_id)
                 succ_id = hashing.get_node_id(succ.ip, succ.port, self.m)
                 if succ_id == self.node_id:
-                    succ_id = self.successor()  # we can't have ourselves in the table, so put successor instead
+                    succ = SockAddr_from_dict(self.get_successor_node())  # we can't have ourselves in the table, so put successor instead
 
                 if self.can_reach_id(succ_id):
-                    self.update_finger_table(succ_id, i)
+                    self.update_finger_table(succ.get_dict(), i)
                     self.log(f"Fixed finger[{i}] = {self.finger_table[i]}", 4)
             except Exception as e:
                 self.log(f"Error fixing finger[{i}]: {e}", 2)
@@ -575,6 +577,8 @@ class ChordNodeBase:
                 except SIX_HORSEMEN_OF_CONN_ERRORS as e:
                     self.log(f"Error in do_find_successor(): {e}", 0)
                     return self.addr
+            elif n_prime == self.node_id and self.can_reach_id(self.successor()):
+                return self.id_to_chordnode_map[self.successor()].addr
             else:
                 return self.addr#SockAddr(**n_prime_dict)
         # if is_in_range(node_id, self.predecessor(), self.node_id, include_start=False,include_end=True):
@@ -625,15 +629,16 @@ class ChordNodeBase:
                 if self.can_reach_id(p_id):
                     self.log(f"Updating node {p_id} with my ID {self.node_id}", 1)
                     try:
-                        self.id_to_chordnode_map[p_id].proxy.update_finger_table(self.node_id, i)
+                        self.id_to_chordnode_map[p_id].proxy.update_finger_table(self.addr.get_dict(), i)
                     except SIX_HORSEMEN_OF_CONN_ERRORS as e:
                         self.log(f"Error trying to update Node {p_id}'s finger table entry {i}: {e}", 0)
 
 
     def is_valid_finger_table_value(self, node_id, i):
-        return node_id >= 0 and is_in_range(node_id, self.get_finger_id(i), self.node_id, include_start=True)
+        return node_id >= 0 and is_in_range(node_id, self.get_finger_id(i), self.node_id, include_start=True) and self.can_reach_id(node_id)
 
-    def update_finger_table(self, node_id, i):
+    def update_finger_table(self, node:dict, i):
+        node_id = self.add_node_to_map(SockAddr_from_dict(node))
         self.log(f"Attempting to add ID {node_id} to finger table at position {i}...", 3)
         # if node_id is larger than us (considering modulo) and smaller than the current ID (or the current ID is not valid)
         if (self.is_valid_finger_table_value(node_id, i) and (is_in_range(node_id, self.node_id, self.finger_table[i])) or not self.is_valid_finger_table_value(self.finger_table[i], i)):
