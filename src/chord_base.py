@@ -641,16 +641,51 @@ class ChordNodeBase:
     def is_valid_finger_table_value(self, node_id, i):
         return node_id >= 0 and is_in_range(node_id, self.get_finger_id(i), self.node_id, include_start=True) and self.can_reach_id(node_id)
 
-    def update_finger_table(self, node:dict, i):
-        node_id = self.add_node_to_map(SockAddr_from_dict(node))
+    def update_finger_table(self, node, i):
+        # --- Normalize the incoming node to a node_id ---
+        if isinstance(node, dict):
+            # XML-RPC call with address dict
+            sock = SockAddr_from_dict(node)
+            node_id = self.add_node_to_map(sock)
+        else:
+            # Assume it's already a node ID
+            node_id = int(node)
+
         self.log(f"Attempting to add ID {node_id} to finger table at position {i}...", 3)
-        # if node_id is larger than us (considering modulo) and smaller than the current ID (or the current ID is not valid)
-        if (self.is_valid_finger_table_value(node_id, i) and (is_in_range(node_id, self.node_id, self.finger_table[i])) or not self.is_valid_finger_table_value(self.finger_table[i], i)):
-            self.log(f"Updating finger table entry {i} from {self.finger_table[i]} to {node_id}...", 1)
+
+        # --- Normalize the current finger table entry to a node_id (or -1) ---
+        current = self.finger_table.get(i, -1)
+
+        if isinstance(current, dict):
+            # Defensively handle the case where a dict leaked into the finger table
+            current_id = self.add_node_to_map(SockAddr_from_dict(current))
+        else:
+            try:
+                current_id = int(current)
+            except (TypeError, ValueError):
+                current_id = -1
+
+        # --- Validity checks using only ints ---
+        new_valid = self.is_valid_finger_table_value(node_id, i)
+        current_valid = self.is_valid_finger_table_value(current_id, i)
+
+        # Decide whether we should replace the current entry with node_id
+        should_update = (
+            new_valid and (
+                # either the current entry is invalid
+                not current_valid
+                # or node_id is a better fit in the interval (self.node_id, current_id)
+                or is_in_range(node_id, self.node_id, current_id)
+            )
+        )
+
+        if should_update:
+            self.log(f"Updating finger table entry {i} from {current_id} to {node_id}...", 1)
             if i == 1:
                 self.set_successor(node_id)
             else:
                 self.finger_table[i] = node_id
+
 
     # ========== RPC-specific methods ========== #
 
