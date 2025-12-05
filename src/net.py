@@ -188,7 +188,7 @@ def parse_command(cmd_str:str, node_runners:dict[int,ChordNodeRunner], args):
                     print("Usage: ls")
                     return
                 
-                print(f" -- Files on node {node_name} -- ")
+                print(f" -- Files on node {node_name} (ID {node.node_id}) -- ")
                 # we do it like this so that we can have the filenames indented by a tab
                 files = node.print_data_store().split('\n')
                 for file in files:

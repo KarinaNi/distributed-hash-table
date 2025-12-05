@@ -284,7 +284,7 @@ class ChordNodeBase:
             try:
                 response:dict = self.id_to_chordnode_map[node_id].proxy.rpc_ping()  # type: ignore
             except SIX_HORSEMEN_OF_CONN_ERRORS as e:
-                self.log(f"Ping to ID {node_id} failed: {e}.", 1)
+                self.log(f"Ping to ID {node_id} failed: {e}.", 0)
             except Exception as e:
                 self.log(f"Ping failed and I don't know why!!", 0)
 
@@ -340,6 +340,9 @@ class ChordNodeBase:
         try:
             succ_node_dict:dict = self.id_to_chordnode_map[ref_node_id].proxy.find_successor(self.get_finger_id(1)) # type: ignore
             succ_node_id = self.add_node_from_dict(succ_node_dict)
+            if succ_node_id == self.node_id:
+                self.log(f"Can't join; there's already another node with ID {succ_node_id} on the network...", 0)
+                return False
             try:
                 self.set_successor(succ_node_id)
                 self.log(f"Got successor = {self.successor()}", 1)
@@ -545,7 +548,7 @@ class ChordNodeBase:
 
                 n_prime_succ:int = self.id_to_chordnode_map[n_prime].proxy.successor()  # type: ignore
             except SIX_HORSEMEN_OF_CONN_ERRORS as e:
-                print(f"Failure during find_predecessor: {e}. Operation will not be retried.")
+                print(f"Failure during find_predecessor: {e}.")
                 # self.rm(n_prime)  # since the RPC calls are done on n_prime
                 return {}
             except Exception as e:
